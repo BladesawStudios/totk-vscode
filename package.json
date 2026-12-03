@@ -14,7 +14,7 @@
     "url": "https://github.com/BladesawStudios/totk-vscode/issues"
   },
   "engines": {
-    "vscode": "^1.138.0"
+    "vscode": "^1.146.0"
   },
   "categories": [
     "Other"
