@@ -85,6 +85,8 @@ public static class ModelCommands
         result["texturePatterns"] = TexturePatterns.ToJson(Patterns(file, sources));
         result["loadAttachAnim"] = file.ExternalFiles.ContainsKey(LoadAttachAnimFlag);
         result["animFile"] = sources.Count > 1 ? sources[1].Source : null;
+        result["animPath"] = sources.Count > 1 ? TexturePatterns.CompanionPath(c, c.Arg(0), c.ArgOr(1, "").Length > 0) : null;
+        result["patternAnimations"] = file.MaterialAnims.Values.Count(BfresAnimText.HasPattern);
         result["geometryPath"] = Textures.TempFile("totk-model-", ".bin", geometry.Geometry);
         return result;
     }

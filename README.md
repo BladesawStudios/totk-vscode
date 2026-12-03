@@ -47,6 +47,7 @@ Preview and edit subfiles of SARC and BNTX archives
 - XLINK
 - PCHTXT
 - PTCL
+- BFRES texture pattern animations (`.anim.bfres`)
 - TKMM Config Files
 
 #### Texture Viewer/Replacer

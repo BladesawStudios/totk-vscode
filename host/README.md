@@ -18,7 +18,7 @@ The settings come in the environment (`TKVSC_ROMFS`, `TKVSC_GAME_ID`, `TKVSC_HAN
 | Commands | Formats |
 | --- | --- |
 | `list`, `read`, `write`, `write-raw`, `delete-entry`, `rename-entry` | any `.pack` / `.sarc` / `.genvb` / `.blarc` / `.bfarc`, nested to any depth, with or without zstd |
-| `read-disk`, `write-disk` | BYML (including the colours of the particle data in a `PtclBin`, and the `Tag.Product` table's per-actor form), MSBT, AAMP, XLNK (`.belnk` / `.bslnk`) |
+| `read-disk`, `write-disk` | BYML (including the colours of the particle data in a `PtclBin`, and the `Tag.Product` table's per-actor form), MSBT, AAMP, XLNK (`.belnk` / `.bslnk`), the texture pattern animations of a BFRES (`.bfres`, as YAML through BfresSharp) |
 | `export-temp`, `export-stored`, `export-converted`, `decompress-file`, `compress-file` | the above, plus PNG / JPEG / BMP / TGA / DDS of textures, YAML of BYML and AAMP |
 | `build-romfs-index`, `build-canonical-path-index` | the whole romfs; about 10 s |
 | `read-font-disk`, `prepare-font-replacement` | `.bfttf` / `.bfotf` fonts, through BFontSharp |

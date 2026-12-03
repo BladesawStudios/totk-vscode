@@ -30,37 +30,36 @@ public static class TexturePatterns
     public static List<(string Source, ResFile File)> Sources(CommandContext c, ResFile model, string diskPath, bool insideArchive)
     {
         List<(string, ResFile)> sources = [(Path.GetFileName(diskPath), model)];
-        if (insideArchive) return sources;
-
-        string fileName = Path.GetFileName(diskPath);
-        int dot = fileName.IndexOf('.');
-        if (dot <= 0) return sources;
-        string prefix = fileName[..dot];
-        if (fileName.StartsWith(prefix + ".anim.", StringComparison.OrdinalIgnoreCase)) return sources;
-
-        List<string> folders = [Path.GetDirectoryName(Path.GetFullPath(diskPath)) ?? ""];
-        if (c.Romfs.Length > 0) folders.Add(Path.Combine(c.Romfs, "Model"));
-        foreach (string folder in folders)
+        if (CompanionPath(c, diskPath, insideArchive) is not { } companion) return sources;
+        try
         {
-            string? companion = Directory.Exists(folder)
-                ? new[] { ".anim.bfres.zs", ".anim.bfres" }.Select(suffix => Path.Combine(folder, prefix + suffix)).FirstOrDefault(File.Exists)
-                : null;
-            if (companion is null) continue;
-            try
-            {
-                byte[] data = c.Containers.Decompress(Archives.ReadShared(companion), companion).Data;
-                if (data.AsSpan().StartsWith("FRES"u8)) sources.Add((Path.GetFileName(companion), BfresFile.Read(data)));
-            }
-            catch (Exception e) when (e is InvalidDataException or IOException or ArgumentException or IndexOutOfRangeException
-                or BfresSharp.Errors.BfresFormatException or BfresSharp.Errors.BfresUnsupportedException)
-            {
-                Console.Error.WriteLine($"{companion}: {e.Message}");
-            }
-
-            break;
+            byte[] data = c.Containers.Decompress(Archives.ReadShared(companion), companion).Data;
+            if (data.AsSpan().StartsWith("FRES"u8)) sources.Add((Path.GetFileName(companion), BfresFile.Read(data)));
+        }
+        catch (Exception e) when (e is InvalidDataException or IOException or ArgumentException or IndexOutOfRangeException
+            or BfresSharp.Errors.BfresFormatException or BfresSharp.Errors.BfresUnsupportedException)
+        {
+            Console.Error.WriteLine($"{companion}: {e.Message}");
         }
 
         return sources;
+    }
+
+    /// <summary>Where the model's companion <c>Prefix.anim</c> file is: beside it (a project's copy), or else in the romfs's <c>Model</c> folder.</summary>
+    public static string? CompanionPath(CommandContext c, string diskPath, bool insideArchive)
+    {
+        if (insideArchive) return null;
+        string fileName = Path.GetFileName(diskPath);
+        int dot = fileName.IndexOf('.');
+        if (dot <= 0) return null;
+        string prefix = fileName[..dot];
+        if (fileName.StartsWith(prefix + ".anim.", StringComparison.OrdinalIgnoreCase)) return null;
+
+        List<string> folders = [Path.GetDirectoryName(Path.GetFullPath(diskPath)) ?? ""];
+        if (c.Romfs.Length > 0) folders.Add(Path.Combine(c.Romfs, "Model"));
+        return folders.Where(Directory.Exists)
+            .SelectMany(folder => new[] { ".anim.bfres.zs", ".anim.bfres" }.Select(suffix => Path.GetFullPath(Path.Combine(folder, prefix + suffix))))
+            .FirstOrDefault(File.Exists);
     }
 
     /// <summary>The pattern animations that change a material of <paramref name="materials"/>, with only those materials' tracks.</summary>

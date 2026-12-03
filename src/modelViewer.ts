@@ -5,6 +5,8 @@ import { runBridgeJsonAsync } from './bridge';
 import { getDiskArchivePath, getLocatorInsideDiskArchive, isPathInsideArchive } from './archives';
 import { logger } from './logger';
 import { DumpTreeItem, toDumpUri } from './dumpTree';
+import { isEditableFile, toTotkDiskUri } from './editableFiles';
+import { resolveRomfsPath } from './romfs';
 
 /**
  * The model viewer: a BFRES (`.bfres`, `.bfres.zs`, Tears of the Kingdom's MeshCodec `.bfres.mc`, or a plugin's model
@@ -67,6 +69,23 @@ function isReadOnly(uri: vscode.Uri): boolean {
     return uri.scheme === 'totk-dump' || uri.scheme === 'sarc-dump';
 }
 
+/**
+ * Opens a BFRES's texture pattern animations as YAML in the text editor, rather than in this viewer: the companion
+ * `Prefix.anim` file at `diskPath`, or else the open file itself. A file in the game dump opens read-only, as there.
+ */
+async function openPatternsText(diskPath: string | undefined, self: vscode.Uri): Promise<void> {
+    let target: vscode.Uri;
+    if (diskPath) {
+        const romfs = resolveRomfsPath();
+        const relative = romfs ? path.relative(romfs, diskPath) : '';
+        const inDump = romfs !== '' && relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+        target = inDump ? toDumpUri(vscode.Uri.file(diskPath)) : toTotkDiskUri(vscode.Uri.file(diskPath));
+    } else {
+        target = self.scheme === 'file' ? toTotkDiskUri(self) : self;
+    }
+    await vscode.commands.executeCommand('vscode.openWith', target, 'default');
+}
+
 // A plain Uint8Array over its own ArrayBuffer: a Node Buffer may not survive postMessage as bytes.
 async function readAndDelete(file: string): Promise<Uint8Array> {
     try {
@@ -107,9 +126,11 @@ export class ModelViewerProvider implements vscode.CustomReadonlyEditorProvider 
         const uri = document.uri;
         const readOnly = isReadOnly(uri);
         panel.webview.options = { enableScripts: true };
-        panel.webview.html = buildHtml(path.basename(uri.fsPath), readOnly);
+        panel.webview.html = buildHtml(path.basename(uri.fsPath), readOnly, isEditableFile(uri.fsPath));
 
         let disposed = false;
+        // The model's companion Prefix.anim file, which holds its texture pattern animations.
+        let animPath: string | undefined;
         panel.onDidDispose(() => { disposed = true; });
 
         const load = async (): Promise<void> => {
@@ -122,6 +143,7 @@ export class ModelViewerProvider implements vscode.CustomReadonlyEditorProvider 
             const args = where.inner ? [where.archive, where.inner] : [where.archive];
             try {
                 const info = await runBridgeJsonAsync<ModelInfo>(hostExe, ['read-model', ...args], undefined, this.getBridgeEnv());
+                animPath = typeof info.animPath === 'string' ? info.animPath : undefined;
                 const geometry = await readAndDelete(info.geometryPath);
                 if (disposed) {
                     return;
@@ -202,6 +224,8 @@ export class ModelViewerProvider implements vscode.CustomReadonlyEditorProvider 
                     }
                 } else if (message.type === 'export') {
                     await this.exportModel(uri);
+                } else if (message.type === 'editPatternsText') {
+                    await openPatternsText(message.name === 'anim' ? animPath : undefined, uri);
                 } else if (message.type === 'setLoadAttachAnim' && !readOnly && typeof message.on === 'boolean') {
                     // Reloaded either way, which also puts the button back if nothing was written.
                     try {
@@ -286,7 +310,7 @@ export class ModelViewerProvider implements vscode.CustomReadonlyEditorProvider 
     }
 }
 
-function buildHtml(fileName: string, readOnly: boolean): string {
+function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): string {
     const title = escapeHtml(fileName);
     return /* html */ `<!DOCTYPE html>
 <html lang="en">
@@ -465,6 +489,8 @@ function buildHtml(fileName: string, readOnly: boolean): string {
 (function () {
     const vscode = acquireVsCodeApi();
     const READ_ONLY = ${readOnly ? 'true' : 'false'};
+    // Whether this file's own texture pattern animations open as text (a plain .bfres; a MeshCodec package doesn't).
+    const TEXT_EDITABLE = ${textEditable ? 'true' : 'false'};
     const canvas = document.getElementById('canvas');
     const overlay = document.getElementById('overlay');
     const props = document.getElementById('props');
@@ -790,7 +816,9 @@ function buildHtml(fileName: string, readOnly: boolean): string {
                 + '<button class="tool" id="patternPlay" title="Play"' + (end > 0 ? '' : ' disabled') + '>' + (playing ? '\\u275a\\u275a' : '\\u25b6') + '</button>'
                 + '<input type="range" id="patternSlider" min="0" max="' + end + '" step="1" value="' + Math.floor(patternFrame) + '"' + (end > 0 ? '' : ' disabled') + '>'
                 + '<span id="patternFrameText">' + Math.floor(patternFrame) + ' / ' + end + '</span></div>');
-            rows += row('Source', esc(p.source) + ' <span class="muted">' + p.textures.length + ' texture' + (p.textures.length === 1 ? '' : 's') + (p.loop ? ', loops' : '') + '</span>');
+            const which = p.source === currentInfo.animFile ? 'anim' : TEXT_EDITABLE ? 'self' : '';
+            rows += row('Source', esc(p.source) + ' <span class="muted">' + p.textures.length + ' texture' + (p.textures.length === 1 ? '' : 's') + (p.loop ? ', loops' : '') + '</span>'
+                + (which ? '<br>' + editTextButton(which) : ''));
             rows += '<tbody id="patternTracks">' + patternTrackRows(p) + '</tbody>';
         }
         return section('Texture patterns (' + patterns.length + ')', rows);
@@ -856,19 +884,27 @@ function buildHtml(fileName: string, readOnly: boolean): string {
     }
     function rgb(c) { return 'rgb(' + c.map(x => Math.round(x * 255)).join(',') + ')'; }
 
+    // Opens the texture pattern animations of this file ('self') or of its companion animation file ('anim') as YAML.
+    function editTextButton(which) {
+        return '<button class="tool" data-edit-patterns="' + which + '" title="Open the texture pattern animations as YAML in the text editor">Edit texture patterns as text</button>';
+    }
+
     // LoadAttachAnim.flag, an empty embedded file, makes the game load the model's Prefix.anim.bfres.zs with it.
     function loadAttachAnimRow(info) {
         const on = !!info.loadAttachAnim;
         let html = on ? 'loaded' : '<span class="muted">not loaded</span>';
         if (info.animFile) html += ' <span class="muted">(' + esc(info.animFile) + ')</span>';
+        if (info.animPath) html += '<br>' + editTextButton('anim');
         if (on && !info.animFile) html += '<br><span class="warn">LoadAttachAnim.flag is set, but no animation file was found next to the model or in romfs/Model.</span>';
         if (!on && info.animFile) html += '<br><span class="warn">The animation file exists, but the game won\\'t load it without LoadAttachAnim.flag.</span>';
-        if (!READ_ONLY) {
-            html += '<br><button class="tool" id="loadAttachAnimBtn" data-on="' + (on ? '0' : '1') + '" title="'
-                + (on ? 'Remove the embedded LoadAttachAnim.flag' : 'Embed an empty LoadAttachAnim.flag so the game loads the animation file')
-                + '">' + (on ? 'Remove LoadAttachAnim.flag' : 'Add LoadAttachAnim.flag') + '</button>';
-        }
+        if (!READ_ONLY) html += '<br>' + loadAttachAnimButton(on);
         return html;
+    }
+
+    function loadAttachAnimButton(on) {
+        return '<button class="tool" data-load-attach-anim="' + (on ? '0' : '1') + '" title="'
+            + (on ? 'Remove the embedded LoadAttachAnim.flag' : 'Embed an empty LoadAttachAnim.flag so the game loads the animation file')
+            + '">' + (on ? 'Remove LoadAttachAnim.flag' : 'Add LoadAttachAnim.flag') + '</button>';
     }
 
     let missingTextures = {}, textureNote = '';
@@ -891,6 +927,8 @@ function buildHtml(fileName: string, readOnly: boolean): string {
             row('Vertices', vertices.toLocaleString()),
             row('Triangles', triangles.toLocaleString()),
             row('Animation file', loadAttachAnimRow(info)),
+            ...(TEXT_EDITABLE && (info.patternAnimations > 0 || info.models.length === 0)
+                ? [row('Texture patterns', info.patternAnimations + ' animation' + (info.patternAnimations === 1 ? '' : 's') + '<br>' + editTextButton('self'))] : []),
         ].join(''));
 
         let shapeRows = '';
@@ -939,7 +977,11 @@ function buildHtml(fileName: string, readOnly: boolean): string {
             ['Skeletal', a.skeletal], ['Material', a.material], ['Visibility', a.visibility], ['Shape', a.shape],
         ].filter(([, names]) => names && names.length).map(([label, names]) => row(label + ' (' + names.length + ')', list(names))).join('');
         if (animRows) html += section('Animations', animRows, info.models.length > 0);
-        if ((info.externalFiles || []).length) html += section('Embedded files', row('Files', list(info.externalFiles)), true);
+        // Shown even when empty in a file that can be changed, for the button that embeds the flag.
+        const externalFiles = info.externalFiles || [];
+        if (externalFiles.length || !READ_ONLY) {
+            html += section('Embedded files', row('Files', list(externalFiles) + (READ_ONLY ? '' : '<br>' + loadAttachAnimButton(!!info.loadAttachAnim))), true);
+        }
         if (textureNote) html += '<p class="warn" style="margin-top:8px">' + esc(textureNote) + '</p>';
 
         props.innerHTML = html;
@@ -961,9 +1003,13 @@ function buildHtml(fileName: string, readOnly: boolean): string {
 
     props.addEventListener('click', event => {
         const el = event.target;
-        if (el.id === 'loadAttachAnimBtn') {
+        if (el.dataset && el.dataset.editPatterns) {
+            vscode.postMessage({ type: 'editPatternsText', name: el.dataset.editPatterns });
+            return;
+        }
+        if (el.dataset && el.dataset.loadAttachAnim) {
             el.disabled = true;
-            vscode.postMessage({ type: 'setLoadAttachAnim', on: el.dataset.on === '1' });
+            vscode.postMessage({ type: 'setLoadAttachAnim', on: el.dataset.loadAttachAnim === '1' });
             return;
         }
         if (el.id === 'patternPlay') {

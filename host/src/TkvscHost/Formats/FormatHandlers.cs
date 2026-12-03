@@ -15,7 +15,7 @@ namespace TkvscHost.Formats;
 public sealed partial class FormatHandlers(Env env, Containers containers, FileKinds kinds, GamePlugin? plugin = null)
 {
     private const string BinaryMessageFormat =
-        "<Binary Data: {0} bytes. Editable types: .byml, .byaml, .bgyml, .msbt, .belnk, .bslnk, " +
+        "<Binary Data: {0} bytes. Editable types: .byml, .byaml, .bgyml, .msbt, .belnk, .bslnk, .bfres (texture pattern animations), " +
         "AAMP (many extensions - see aamp-extensions.json)>";
 
     private IFormatHandler? PluginFormat(string? kind) => kind is null ? null : plugin?.Format(kind);
@@ -35,6 +35,7 @@ public sealed partial class FormatHandlers(Env env, Containers containers, FileK
             "msbt" => ReadMsbt(fileData, logicalPath),
             "aamp" => ReadAamp(fileData, logicalPath),
             "xlnk" => ReadXlnk(fileData, logicalPath),
+            "bfres" => BfresAnimText.Read(containers.Decompress(fileData, logicalPath).Data),
             _ => string.Format(BinaryMessageFormat, fileData.Length),
         };
     }
@@ -203,8 +204,17 @@ public sealed partial class FormatHandlers(Env env, Containers containers, FileK
             "msbt" => WriteMsbt(original, editorText, logicalPath),
             "aamp" => WriteAamp(original, editorText, logicalPath),
             "xlnk" => WriteXlnk(original, editorText, logicalPath),
+            "bfres" => WriteBfres(original, editorText, logicalPath),
             _ => throw new InvalidOperationException($"Cannot write file type: {logicalPath}"),
         };
+    }
+
+    // Only the texture pattern animations are text; a save that changes none of them leaves the file as it was.
+    private byte[] WriteBfres(byte[] original, string editorText, string logicalPath)
+    {
+        Unwrapped unwrapped = containers.Decompress(original, logicalPath);
+        byte[] written = BfresAnimText.Write(unwrapped.Data, editorText);
+        return ReferenceEquals(written, unwrapped.Data) ? original : Wrap(written, logicalPath, unwrapped);
     }
 
     private byte[] Wrap(byte[] bytes, string logicalPath, Unwrapped original)

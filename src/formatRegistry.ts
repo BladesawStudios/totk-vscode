@@ -29,6 +29,7 @@ const LANGUAGE_BY_HANDLER: Record<string, string> = {
     byml: 'byml',
     msbt: 'msbt',
     xlnk: 'totk-xlnk',
+    bfres: 'yaml',
 };
 
 function normalizeExtension(ext: string): string {

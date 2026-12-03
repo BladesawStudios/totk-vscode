@@ -30,7 +30,7 @@ public sealed class Workspace : IDisposable
         File.WriteAllText(path, """
             {
               "version": 1,
-              "extensionToHandler": { "byml": "byml", "bgyml": "byml", "msbt": "msbt", "belnk": "xlnk", "bslnk": "xlnk" },
+              "extensionToHandler": { "byml": "byml", "bgyml": "byml", "msbt": "msbt", "belnk": "xlnk", "bslnk": "xlnk", "bfres": "bfres" },
               "aampExtensions": ["bphysics"],
               "handlers": {}
             }
