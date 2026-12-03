@@ -107,6 +107,22 @@
           }
         ],
         "priority": "default"
+      },
+      {
+        "viewType": "totk-editor.modelViewer",
+        "displayName": "TKVSC Model Viewer",
+        "selector": [
+          {
+            "filenamePattern": "*.bfres"
+          },
+          {
+            "filenamePattern": "*.bfres.mc"
+          },
+          {
+            "filenamePattern": "*.bfres.zs"
+          }
+        ],
+        "priority": "default"
       }
     ],
     "iconThemes": [

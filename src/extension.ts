@@ -106,6 +106,7 @@ import { getAampExtensions } from './aampExtensions';
 import { TkprojEditorProvider } from './tkprojEditor';
 import { TkvscEditorProvider } from './tkvscEditor';
 import { FontViewerProvider } from './fontViewer';
+import { ModelViewerProvider } from './modelViewer';
 import { FONT_IMPORT_FILTERS, isFontFilePath } from './fontReplace';
 import { InfoJsonEditorProvider } from './infoJsonEditor';
 import { resolveEditableCopy } from './addToProject';
@@ -940,6 +941,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<TkvscA
 
     const getRawFontBytes = (uri: vscode.Uri) => readFontBytes(uri, rawFileIoContext);
     context.subscriptions.push(FontViewerProvider.register(context, getRawFontBytes));
+    context.subscriptions.push(ModelViewerProvider.register(context, getHost, getBridgeEnv));
     context.subscriptions.push(InfoJsonEditorProvider.register(context));
 
     context.subscriptions.push(

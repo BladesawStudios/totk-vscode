@@ -6,7 +6,7 @@ namespace Tkvsc.Plugins;
 public static class PluginApi
 {
     /// <summary>The contract this build provides. Compiled into a plugin through <see cref="TkvscPluginAttribute"/>.</summary>
-    public const int Version = 1;
+    public const int Version = 2;
 
     /// <summary>The oldest contract this build still runs. Raised only by a breaking change.</summary>
     public const int MinimumVersion = 1;
@@ -55,6 +55,34 @@ public interface IPluginBuilder
 
     /// <summary>Adds a host command, or replaces a built-in one for this game (for example <c>list-bars</c>).</summary>
     void AddCommand(string name, PluginCommand handler);
+
+    /// <summary>
+    /// Adds a compression for model files (BFRES), tried before the built-in MeshCodec of Tears of the Kingdom
+    /// (<c>.bfres.mc</c>). Contract version 2.
+    /// </summary>
+    void UseModelCompression(IModelCompression compression);
+}
+
+/// <summary>
+/// A compression that wraps a whole model file (BFRES), like Tears of the Kingdom's MeshCodec. The model viewer unwraps
+/// a file with the first compression that recognizes it, and wraps an imported model with the one its file used.
+/// </summary>
+public interface IModelCompression
+{
+    /// <summary>A short name for the viewer, such as <c>MeshCodec</c>.</summary>
+    string Name { get; }
+
+    /// <summary>Whether the data is a model compressed this way, told from its contents.</summary>
+    bool IsCompressed(ReadOnlySpan<byte> data);
+
+    /// <summary>The BFRES inside.</summary>
+    byte[] Decompress(byte[] data, string logicalPath);
+
+    /// <summary>The compressed file for a BFRES.</summary>
+    /// <param name="bfres">The model, not compressed.</param>
+    /// <param name="original">The file being replaced, as stored, for anything the format carries over from it (MeshCodec keeps its mesh section); empty for a new file.</param>
+    /// <param name="logicalPath">The file's path, which may be inside an archive.</param>
+    byte[] Compress(byte[] bfres, byte[] original, string logicalPath);
 }
 
 /// <summary>Converts a file kind to the text the editor shows and back. The host handles compression on both sides.</summary>

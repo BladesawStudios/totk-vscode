@@ -34,6 +34,8 @@
     <ProjectReference Include="$(LibRoot)\HexpatSharp\src\HexpatSharp\HexpatSharp.csproj" />
     <ProjectReference Include="$(LibRoot)\BFontSharp\src\BFontSharp\BFontSharp.csproj" />
     <ProjectReference Include="$(LibRoot)\XLinkSharp\src\XLinkSharp\XLinkSharp.csproj" />
+    <!-- BfresSharp brings McSharp (MeshCodec) with it, as its own submodule. -->
+    <ProjectReference Include="$(LibRoot)\BfresSharp\src\BfresSharp\BfresSharp.csproj" />
   </ItemGroup>
 
 </Project>

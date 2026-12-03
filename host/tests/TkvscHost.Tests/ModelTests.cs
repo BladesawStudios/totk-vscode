@@ -1,0 +1,282 @@
+using System.Numerics;
+using System.Text.Json.Nodes;
+using BfresSharp;
+using BfresSharp.Container;
+using BfresSharp.Gx2;
+using BfresSharp.Model;
+using BfresSharp.Model.Animation;
+using BfresSharp.Model.Geometry;
+using BfresSharp.Model.Skeleton;
+using McSharp;
+using Tkvsc.Plugins;
+using TkvscHost.Formats;
+using TkvscHost.Plugins;
+
+namespace TkvscHost.Tests;
+
+public class ModelTests
+{
+    /// <summary>A Switch BFRES with one triangle on a bone moved up by 10, so drawing it has to apply the bone.</summary>
+    private static byte[] Triangle()
+    {
+        ResFile file = new()
+        {
+            Name = "tri",
+            Platform = BfresPlatform.Switch,
+            Version = new BfresVersion(BfresPlatform.Switch, 0x00090000),
+            Alignment = 0x0C,
+            TargetAddressSize = 0x40,
+        };
+
+        ResModel model = new() { Name = "Tri" };
+        model.Skeleton.Bones.Add("Root", new Bone { Name = "Root", Position = new Vector3(0, 10, 0), RawFlags = 1 | (uint)BoneFlagsRotation.EulerXYZ });
+        model.Skeleton.MatrixToBoneList.Add(0);
+
+        byte[] positions = new byte[3 * 12];
+        float[] values = [0, 0, 0, 1, 0, 0, 0, 1, 0];
+        Buffer.BlockCopy(values, 0, positions, 0, positions.Length);
+        VertexBuffer vertices = new() { VertexCount = 3 };
+        vertices.Attributes.Add("_p0", new VertexAttrib { Name = "_p0", Format = GX2AttribFormat.Format_32_32_32_Single });
+        vertices.Streams.Add(new VertexStream { Stride = 12, Data = positions });
+        model.VertexBuffers.Add(vertices);
+
+        model.Materials.Add("Mt", new BfresSharp.Model.Material.Material { Name = "Mt" });
+        Shape shape = new() { Name = "Tri__Mt" };
+        shape.Meshes.Add(new Mesh
+        {
+            IndexFormat = IndexFormat.UInt16,
+            IndexData = new byte[] { 0, 0, 1, 0, 2, 0 },
+            SubMeshes = [new SubMesh(0, 3)],
+        });
+        model.Shapes.Add(shape.Name, shape);
+        file.Models.Add(model.Name, model);
+        return BfresFile.Write(file);
+    }
+
+    /// <summary>A made-up model compression: "TMDL" then the BFRES.</summary>
+    private sealed class TestModelCompression : IModelCompression
+    {
+        public string Name => "TestModel";
+        public bool IsCompressed(ReadOnlySpan<byte> data) => data.StartsWith("TMDL"u8);
+        public byte[] Decompress(byte[] data, string logicalPath) => data[4..];
+        public byte[] Compress(byte[] bfres, byte[] original, string logicalPath) => [.. "TMDL"u8.ToArray(), .. bfres];
+    }
+
+    private static JsonObject Run(Workspace w, string command, GamePlugin? plugin, params string[] args)
+    {
+        Env env = w.Env();
+        return (JsonObject)Commands.Find(command)!(new CommandContext(command, args, env, () => [], plugin));
+    }
+
+    private static float[] Positions(JsonObject result)
+    {
+        string bin = result["geometryPath"]!.GetValue<string>();
+        byte[] data = File.ReadAllBytes(bin);
+        File.Delete(bin);
+        JsonArray position = result["models"]![0]!["shapes"]![0]!["geometry"]!["position"]!.AsArray();
+        int offset = (int)position[0]!.GetValue<long>(), count = position[1]!.GetValue<int>();
+        float[] floats = new float[count * 3];
+        Buffer.BlockCopy(data, offset, floats, 0, floats.Length * 4);
+        return floats;
+    }
+
+    [Fact]
+    public void A_model_is_drawn_in_its_bones_space()
+    {
+        using Workspace w = new();
+        string path = w.Path("tri.bfres");
+        File.WriteAllBytes(path, Triangle());
+
+        JsonObject result = Run(w, "read-model", null, path);
+
+        Assert.Equal("none", result["compression"]!.GetValue<string>());
+        JsonObject shape = result["models"]![0]!["shapes"]![0]!.AsObject();
+        Assert.Equal(1, shape["triangleCount"]!.GetValue<int>());
+        Assert.Equal("Mt", shape["material"]!.GetValue<string>());
+        Assert.Equal([0, 10, 0, 1, 10, 0, 0, 11, 0], Positions(result));
+    }
+
+    [Fact]
+    public void A_MeshCodec_package_is_read_and_an_import_is_packed_the_same_way()
+    {
+        using Workspace w = new();
+        byte[] bfres = Triangle();
+        string path = w.Path("tri.bfres.mc");
+        File.WriteAllBytes(path, McEncoder.CompressMc(bfres));
+
+        JsonObject result = Run(w, "read-model", null, path);
+        Assert.Equal("MeshCodec", result["compression"]!.GetValue<string>());
+        Assert.Equal(11, Positions(result)[7]);
+
+        string replacement = w.Path("new.bfres");
+        File.WriteAllBytes(replacement, bfres);
+        Assert.Equal("MeshCodec", Run(w, "import-model", null, path, "", replacement)["compression"]!.GetValue<string>());
+        Assert.True(File.ReadAllBytes(path).AsSpan().StartsWith("MCPK"u8));
+        Assert.Equal(bfres, MeshCodec.DecompressMc(File.ReadAllBytes(path)));
+
+        JsonObject exported = Run(w, "export-model", null, path);
+        Assert.Equal("tri.bfres", exported["name"]!.GetValue<string>());
+        Assert.Equal(bfres, File.ReadAllBytes(exported["path"]!.GetValue<string>()));
+        File.Delete(exported["path"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void A_plugins_model_compression_is_used_instead_of_MeshCodec()
+    {
+        using Workspace w = new();
+        byte[] bfres = Triangle();
+        string path = w.Path("tri.bfres.tm");
+        File.WriteAllBytes(path, [.. "TMDL"u8.ToArray(), .. bfres]);
+        GamePlugin plugin = new(w.Env());
+        plugin.UseModelCompression(new TestModelCompression());
+
+        Assert.Equal("TestModel", Run(w, "read-model", plugin, path)["compression"]!.GetValue<string>());
+
+        // An import is wrapped by the plugin, and a MeshCodec package can be the source.
+        string replacement = w.Path("new.bfres.mc");
+        File.WriteAllBytes(replacement, McEncoder.CompressMc(bfres));
+        Run(w, "import-model", plugin, path, "", replacement);
+        Assert.Equal([.. "TMDL"u8.ToArray(), .. bfres], File.ReadAllBytes(path));
+    }
+
+    [Theory]
+    [InlineData("tri.bfres")]
+    [InlineData("tri.bfres.mc")]
+    public void LoadAttachAnim_flag_is_embedded_and_removed_and_the_model_is_otherwise_unchanged(string name)
+    {
+        using Workspace w = new();
+        string path = w.Path(name);
+        byte[] original = Triangle();
+        File.WriteAllBytes(path, name.EndsWith(".mc") ? McEncoder.CompressMc(original) : original);
+        float[] positions = Positions(Run(w, "read-model", null, path));
+
+        JsonObject on = Run(w, "set-load-attach-anim", null, path, "", "on");
+        Assert.True(on["changed"]!.GetValue<bool>());
+        JsonObject read = Run(w, "read-model", null, path);
+        Assert.True(read["loadAttachAnim"]!.GetValue<bool>());
+        Assert.Equal(positions, Positions(read));
+        byte[] bfres = ModelContainers.For(new CommandContext("read-model", [], w.Env(), () => [], null)).Unwrap(File.ReadAllBytes(path), path).Bfres;
+        Assert.Equal(0, BfresFile.Read(bfres).ExternalFiles[ModelCommands.LoadAttachAnimFlag].Data.Length);
+
+        byte[] withFlag = File.ReadAllBytes(path);
+        Assert.False(Run(w, "set-load-attach-anim", null, path, "", "on")["changed"]!.GetValue<bool>());
+        Assert.Equal(withFlag, File.ReadAllBytes(path));
+
+        Assert.True(Run(w, "set-load-attach-anim", null, path, "", "off")["changed"]!.GetValue<bool>());
+        read = Run(w, "read-model", null, path);
+        Assert.False(read["loadAttachAnim"]!.GetValue<bool>());
+        Assert.Equal(positions, Positions(read));
+    }
+
+    [Fact]
+    public void Something_that_is_not_a_BFRES_is_refused_and_nothing_is_written()
+    {
+        using Workspace w = new();
+        string path = w.Path("tri.bfres");
+        byte[] original = Triangle();
+        File.WriteAllBytes(path, original);
+        string junk = w.Path("junk.bfres");
+        File.WriteAllBytes(junk, [1, 2, 3, 4, 5, 6, 7, 8]);
+
+        Assert.Throws<InvalidDataException>(() => Run(w, "import-model", null, path, "", junk));
+        Assert.Throws<InvalidDataException>(() => Run(w, "read-model", null, junk));
+        Assert.Equal(original, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void The_albedo_texture_is_the_one_on_the_albedo_sampler()
+    {
+        BfresSharp.Model.Material.Material material = new();
+        material.TextureRefs.AddRange(["Thing_Nrm", "Thing_Alb"]);
+        material.Samplers.Add("_n0", new BfresSharp.Model.Material.Sampler());
+        material.Samplers.Add("_a0", new BfresSharp.Model.Material.Sampler());
+        Assert.Equal("Thing_Alb", ModelGeometry.AlbedoTexture(material));
+
+        BfresSharp.Model.Material.Material named = new();
+        named.TextureRefs.AddRange(["Other_Nrm", "Other_Alb"]);
+        Assert.Equal("Other_Alb", ModelGeometry.AlbedoTexture(named));
+    }
+
+    [Fact]
+    public void Every_texture_is_listed_with_the_materials_and_samplers_that_use_it()
+    {
+        ResFile file = BfresFile.Read(Triangle());
+        ResModel model = file.Models["Tri"];
+        BfresSharp.Model.Material.Material first = model.Materials["Mt"];
+        first.TextureRefs.AddRange(["Tri_Nrm", "Tri_Alb"]);
+        first.Samplers.Add("_n0", new BfresSharp.Model.Material.Sampler());
+        first.Samplers.Add("_a0", new BfresSharp.Model.Material.Sampler());
+        BfresSharp.Model.Material.Material second = new() { Name = "Mt2" };
+        second.TextureRefs.Add("Tri_Alb");
+        second.Samplers.Add("_a0", new BfresSharp.Model.Material.Sampler());
+        model.Materials.Add(second.Name, second);
+
+        using Workspace w = new();
+        string path = w.Path("tri.bfres");
+        File.WriteAllBytes(path, BfresFile.Write(file));
+
+        // Without "all", only the colour texture; with it, all of them in the materials' order.
+        Assert.Equal(["Tri_Alb"], Run(w, "model-textures", null, path).AsObject()["missing"]!.AsObject().Select(p => p.Key));
+        JsonObject all = Run(w, "model-textures", null, path, "", "all");
+        Assert.Equal(["Tri_Nrm", "Tri_Alb"], all["order"]!.AsArray().Select(n => n!.GetValue<string>()));
+
+        JsonObject albedo = all["details"]!["Tri_Alb"]!.AsObject();
+        Assert.Equal("missing", albedo["source"]!.GetValue<string>());
+        Assert.True(albedo["albedo"]!.GetValue<bool>());
+        Assert.Equal(["Mt/_a0", "Mt2/_a0"], albedo["uses"]!.AsArray().Select(u => u!["material"]!.GetValue<string>() + "/" + u["sampler"]!.GetValue<string>()));
+        Assert.False(all["details"]!["Tri_Nrm"]!["albedo"]!.GetValue<bool>());
+        Assert.Equal("not found", all["missing"]!["Tri_Nrm"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void A_texture_pattern_in_the_companion_anim_file_is_read_and_its_textures_are_drawn_and_listed()
+    {
+        ResFile file = BfresFile.Read(Triangle());
+        BfresSharp.Model.Material.Material material = file.Models["Tri"].Materials["Mt"];
+        material.TextureRefs.Add("Tri_Alb.0");
+        material.Samplers.Add("_a0", new BfresSharp.Model.Material.Sampler());
+
+        // As Tears of the Kingdom stores a colour variant: an 8-bit step curve whose offset is an integer in a float's bits.
+        ResFile anim = BfresFile.Read(Triangle());
+        anim.Models.Clear();
+        anim.MaterialAnims.Add("Tri_Color_ftp", new MaterialAnim
+        {
+            Name = "Tri_Color_ftp",
+            FrameCount = 2,
+            TextureNames = ["Tri_Alb.0", "Tri_Alb.1", "Tri_Alb.2"],
+            BindIndices = [0],
+            Items = [new MaterialAnimItem
+            {
+                Name = "Mt",
+                PatternAnimInfos = [new PatternAnimInfo { Name = "_a0", CurveIndex = 0 }],
+                Curves = [new AnimCurve
+                {
+                    KeyType = AnimCurveKeyType.SByte, CurveType = AnimCurveType.StepInt, FrameType = AnimCurveFrameType.Byte,
+                    Offset = BitConverter.Int32BitsToSingle(1), Frames = [0, 1, 2], Keys = [-1, 0, 1],
+                }],
+            }],
+        });
+
+        using Workspace w = new();
+        string path = w.Path("Tri.Tri.bfres");
+        File.WriteAllBytes(path, BfresFile.Write(file));
+        File.WriteAllBytes(w.Path("Tri.anim.bfres"), BfresFile.Write(anim));
+
+        JsonObject model = Run(w, "read-model", null, path);
+        File.Delete(model["geometryPath"]!.GetValue<string>());
+        JsonObject pattern = model["texturePatterns"]![0]!.AsObject();
+        Assert.Equal("Tri_Color_ftp", pattern["name"]!.GetValue<string>());
+        Assert.Equal("Tri.anim.bfres", pattern["source"]!.GetValue<string>());
+        JsonObject track = pattern["tracks"]![0]!.AsObject();
+        Assert.Equal("Mt/_a0", track["material"]!.GetValue<string>() + "/" + track["sampler"]!.GetValue<string>());
+        Assert.Equal([0, 1, 2], track["keys"]!.AsArray().Select(k => k![1]!.GetValue<int>()));
+        Assert.Equal("_a0", model["models"]![0]!["materials"]![0]!["albedoSampler"]!.GetValue<string>());
+
+        // Each texture the pattern can switch the colour to is made for drawing, and the grid says where it comes from.
+        Assert.Equal(["Tri_Alb.0", "Tri_Alb.1", "Tri_Alb.2"], Run(w, "model-textures", null, path)["missing"]!.AsObject().Select(p => p.Key));
+        JsonObject all = Run(w, "model-textures", null, path, "", "all");
+        JsonObject second = all["details"]!["Tri_Alb.1"]!.AsObject();
+        Assert.True(second["albedo"]!.GetValue<bool>());
+        Assert.Equal("Tri_Color_ftp", second["uses"]![0]!["animation"]!.GetValue<string>());
+    }
+}

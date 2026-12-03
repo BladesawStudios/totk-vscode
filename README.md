@@ -55,6 +55,10 @@ Preview and edit subfiles of SARC and BNTX archives
 - **Unsupported**
 - - VSP
 
+#### Model Viewer/Replacer
+- BFRES
+- MeshCodec (`.bfres.mc`)
+
 #### Audio Player/Replacer
 - Bars
 - BWAV
