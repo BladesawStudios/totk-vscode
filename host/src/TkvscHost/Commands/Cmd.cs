@@ -29,6 +29,7 @@ public static partial class Cmd
         commands["build-canonical-path-index"] = c => IndexBuilders.BuildCanonicalPathIndex(c);
         HashCommands.Register(commands);
         TextureCommands.Register(commands);
+        ModelCommands.Register(commands);
         FontCommands.Register(commands);
         AudioCommands.Register(commands);
         HexpatCommands.Register(commands);

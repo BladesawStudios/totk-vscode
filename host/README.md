@@ -25,6 +25,7 @@ The settings come in the environment (`TKVSC_ROMFS`, `TKVSC_GAME_ID`, `TKVSC_HAN
 | `read-bwav`, `read-bwav-audio`, `list-bars`, `bars-modified`, `read-bars-audio`, `read-bars-audio-many`, `replace-bars-audio`, `decode-audio-file`, `decode-bars-entry`, `set-bars-loop`, `bars-section-info`, `replace-bars-sections`, `replace-bars-same` | BWAV and BARS (DSP-ADPCM, PCM16 and Opus), through BfAudioSharp |
 | `evaluate-hexpat` | the hex editor's pattern view, through HexpatSharp (ImHex's pattern language) |
 | `read` (textures), `render-bntx-texture`, `render-txtg`, `update-bntx-metadata`, `update-txtg-metadata`, `replace-bntx-payload`, `replace-txtg-payload` | BNTX and TXTG |
+| `read-model`, `model-textures`, `export-model`, `import-model`, `set-load-attach-anim` | BFRES, through BfresSharp, inside MeshCodec (`.bfres.mc`, through McSharp, which comes with BfresSharp), a plugin's model compression, zstd or Yaz0 |
 
 
 A `Hash: !u 0x...` line in a BYML (the `GameDataList` flags) gets its name as a trailing comment when `vendor/zelda-totk.hashes.csv` has one. The list was cracked and compiled by MacSpazzy and MrCheeze. The comment is dropped on save, so the number is what is written back.
