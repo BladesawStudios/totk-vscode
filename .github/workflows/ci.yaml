@@ -18,6 +18,13 @@ on:
       - 'graphics/**'
       - 'docs/**'
       - 'LICENSE'
+  # release.yaml calls this to build the VSIXs it publishes.
+  workflow_call:
+    inputs:
+      release:
+        description: Build with the plain package.json version (no commit hash suffix).
+        type: boolean
+        default: false
 
 jobs:
   lint-ts:
@@ -91,7 +98,7 @@ jobs:
         run: dotnet test host/TkvscHost.slnx
 
       - name: Package VSIX
-        run: node scripts/package-vsix.js ${{ matrix.target }}
+        run: node scripts/package-vsix.js ${{ matrix.target }} ${{ inputs.release && '--release' || '' }}
 
       - name: Upload VSIX Artifact
         uses: actions/upload-artifact@v7.0.1
