@@ -30,6 +30,9 @@
     },
     "_totk_font": {
       "iconPath": "./font.svg"
+    },
+    "_totk_bfres": {
+      "iconPath": "./bfres.svg"
     }
   },
   "folderNames": {
@@ -156,7 +159,10 @@
     "bfttf": "_totk_font",
     "bfotf": "_totk_font",
     "ttf": "_totk_font",
-    "otf": "_totk_font"
+    "otf": "_totk_font",
+    "bfres": "_totk_bfres",
+    "bfres.zs": "_totk_bfres",
+    "bfres.mc": "_totk_bfres"
   },
   "fileNames": {
     ".tkproj": "_totk_tkproj",

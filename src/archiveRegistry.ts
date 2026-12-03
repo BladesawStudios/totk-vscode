@@ -154,6 +154,11 @@ export function isTxtgFile(filePath: string): boolean {
     return hasExtension(filePath, '.txtg');
 }
 
+/** A model or animation BFRES, compressed or in a MeshCodec package (`.bfres.mc`). */
+export function isBfresFile(filePath: string): boolean {
+    return hasExtension(filePath, '.bfres') || hasExtension(filePath, '.bfres.mc');
+}
+
 /** Whether a path is a BNTX container itself (not a texture inside one). */
 export function isBntxFile(filePath: string): boolean {
     return hasExtension(filePath, '.bntx');

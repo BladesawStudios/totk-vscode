@@ -1,6 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { isArchiveFile, isBntxTextureUri, isPathInsideArchive, isTxtgFile, isBwavAudioFile, isBarsAudioArchive } from './archives';
+import { isArchiveFile, isBntxTextureUri, isPathInsideArchive, isTxtgFile, isBwavAudioFile, isBarsAudioArchive, isBfresFile } from './archives';
 import { registerArchiveFileCommands, ArchiveTreeDragDrop, setArchiveTreeView, invalidateArchiveListings } from './archiveFsCommands';
 import {
     detectProjectAdapter,
@@ -89,6 +89,8 @@ export class ArchiveTreeItem extends vscode.TreeItem {
             this.iconPath = vscode.Uri.joinPath(extensionUri, 'icons', 'bwav.svg');
         } else if (isBarsAudioArchive(resourceUri.fsPath) && extensionUri) {
             this.iconPath = vscode.Uri.joinPath(extensionUri, 'icons', 'bars.svg');
+        } else if (isBfresFile(resourceUri.fsPath) && extensionUri) {
+            this.iconPath = vscode.Uri.joinPath(extensionUri, 'icons', 'bfres.svg');
         } else if (isTkprojFile(entryName) && extensionUri) {
             this.iconPath = vscode.Uri.joinPath(extensionUri, 'icons', 'tkproj.svg');
         } else if (isTkvscFile(entryName) && extensionUri) {

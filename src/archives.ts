@@ -10,6 +10,7 @@ export {
     isArchiveFile,
     isArchiveFileName,
     isBarsAudioArchive,
+    isBfresFile,
     isBntxFile,
     isBntxTextureUri,
     isBwavAudioFile,
