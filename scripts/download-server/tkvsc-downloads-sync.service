@@ -1,0 +1,11 @@
+[Unit]
+Description=Copy the latest TKVSC release to downloads.tkvsc.dev
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# The user that owns the download folder and .htaccess; change it if that isn't www-data.
+User=www-data
+EnvironmentFile=/etc/default/tkvsc-downloads-sync
+ExecStart=/usr/local/bin/tkvsc-downloads-sync
