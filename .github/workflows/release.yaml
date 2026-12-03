@@ -145,12 +145,36 @@ jobs:
           node-version: '24'
 
       # --skip-duplicate makes a re-run pass over versions a store already has.
+      # The Marketplace can accept a platform's VSIX and then drop it when it arrives while another platform of the
+      # same version is still being verified (seen on 1.0.2: only the first of four stayed). So after publishing,
+      # check that every platform downloads, and send the missing ones again.
       - name: Publish to VS Code Marketplace
         if: vars.PUBLISH_MARKETPLACE == 'true'
         run: |
-          for vsix in release/*.vsix; do
-            npx --yes @vscode/vsce publish --oidc --skip-duplicate --packagePath "$vsix"
+          version="${TAG#v}"
+          missing() {
+            for vsix in release/*.vsix; do
+              target=$(basename "$vsix" .vsix); target="${target#totk-vscode-}"; target="${target%-$version}"
+              url="https://marketplace.visualstudio.com/_apis/public/gallery/publishers/BladesawStudios/vsextensions/totk-vscode/$version/vspackage?targetPlatform=$target"
+              # The endpoint refuses HEAD; --max-filesize stops curl at the headers instead of downloading the VSIX.
+              [ "$(curl -s -o /dev/null --max-filesize 1 -w '%{http_code}' "$url" || true)" = "200" ] || echo "$vsix"
+            done
+          }
+          todo=$(ls release/*.vsix)
+          for attempt in 1 2 3 4; do
+            for vsix in $todo; do
+              npx --yes @vscode/vsce publish --oidc --skip-duplicate --packagePath "$vsix"
+            done
+            # Verification usually takes a few minutes; wait up to 15 for every platform to download.
+            for wait in $(seq 1 30); do
+              todo=$(missing)
+              [ -z "$todo" ] && { echo "All platforms are on the Marketplace."; exit 0; }
+              sleep 30
+            done
+            echo "Still missing after attempt $attempt: $todo"
           done
+          echo "::error::These never appeared on the Marketplace: $todo"
+          exit 1
 
       - name: Publish to Open VSX
         if: vars.PUBLISH_OPENVSX == 'true'
