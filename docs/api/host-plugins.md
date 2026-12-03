@@ -39,6 +39,7 @@ A plugin is a .NET DLL the TKVSC host loads for its game. It can provide:
 
 - **Formats:** a file kind converted to editor text and back, or a replacement for a built-in one.
 - **Compression:** a replacement for zstd.
+- **Model compression:** a wrapper for whole model files (BFRES), used by the model viewer before Tears of the Kingdom's MeshCodec.
 - **Archive formats:** archives other than SARC, which then list, read, write, delete, rename and nest like any other.
 - **Commands:** new host commands, or a replacement for a built-in one, such as `list-bars` for a BARS version `TotkBars` can't read.
 
@@ -56,6 +57,7 @@ public sealed class Plugin : IGamePlugin
         builder.AddFormat("mygame-table", new TableFormat());
         builder.UseCompression(new MyCompression());
         builder.AddArchiveFormat(new MyArchive());
+        builder.UseModelCompression(new MyModelCompression());
         builder.AddCommand("mygame-rebuild", command => new JsonObject { ["success"] = true });
     }
 }
@@ -118,6 +120,7 @@ await bridge.runBridgeJsonAsync(bridge.getHost(), '', ['mygame-rebuild'], undefi
 - **Only the active game's plugin loads.** Each command is a new process, so `Configure` runs every time: keep it fast. Loading added about 40 ms per command to the host's roughly 260 ms in one measurement with the sample plugin.
 - **Format handlers get decompressed bytes.** The host removes compression before calling you and restores it afterwards. `original` is empty for a new file.
 - **A compression backend replaces zstd completely.** Files it doesn't recognize are treated as uncompressed, apart from Yaz0, which still works. If your game also uses zstd, your backend has to handle that too. It can be called from several threads while an index builds.
+- **A model compression wraps a whole BFRES.** The model viewer tries a plugin's model compressions, in the order they were added, before MeshCodec, after removing the game's ordinary compression. `Compress` gets the file being replaced as stored, for anything the format carries over (MeshCodec keeps its mesh section); an imported model is decompressed again and must give back the same BFRES, or nothing is written. It needs contract version 2.
 - **Archive formats only read and write a list of files.** The host handles compression, nested paths and every operation on top of that. A format is chosen by `Matches` on the decompressed contents, and anything no format matches is opened as SARC. Name your extensions in `archivePatterns` so the extension and host treat them as archives, and in `indexing.archiveExtensions` so they're indexed. They match with or without a compressed suffix. For a read-only format, throw from `Write` with a message saying so: the file on disk isn't touched.
 - **Compressed suffixes come from the profile.** `compressedSuffixes` replaces the default `.zs` for that game, in both the extension and the host. It's independent of how files are actually compressed, which is decided from their contents.
 - **A plugin that can't start stops the command with an error.** Running without the game's code could write files in the wrong form. The host says what went wrong: file not found, not a plugin, or built for another contract version.
@@ -139,7 +142,7 @@ Anything the host already has comes from the host: the contract, the framework a
 
 A plugin runs in the host and a profile is read at run time, but VS Code reads some things only from `package.json`. TKVSC's own list names its extensions with `.zs`, so for other extensions or suffixes your add-on contributes its own:
 
-- **Custom editor selectors**, for example the texture and audio viewers on `*.bars.lz`.
+- **Custom editor selectors**, for example the texture and audio viewers on `*.bars.lz`, or the model viewer (`totk-editor.modelViewer`) on your model files' extension.
 - **File icons and language associations**, for example `**.myarc`.
 
 Custom editors and menus also belong in your add-on's TypeScript.

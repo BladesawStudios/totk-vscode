@@ -44,6 +44,13 @@ public sealed class GamePlugin : IPluginBuilder
 
     public IReadOnlyList<IArchiveFormat> ArchiveFormats => _archiveFormats;
 
+    private readonly List<IModelCompression> _modelCompressions = [];
+
+    /// <summary>The model compressions the plugin adds, in the order it added them.</summary>
+    public IReadOnlyList<IModelCompression> ModelCompressions => _modelCompressions;
+
+    public void UseModelCompression(IModelCompression compression) => _modelCompressions.Add(compression ?? throw new ArgumentNullException(nameof(compression)));
+
     public void AddArchiveFormat(IArchiveFormat format) => _archiveFormats.Add(format ?? throw new ArgumentNullException(nameof(format)));
 
     public void AddCommand(string name, PluginCommand handler)
