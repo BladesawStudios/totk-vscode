@@ -8,8 +8,8 @@ using TxtgSharp;
 namespace TkvscHost;
 
 /// <summary>
-/// The commands for BFRES models: what the model viewer draws and lists, the textures it colours them with, and export
-/// and import of the BFRES inside its compression (MeshCodec, or a plugin's).
+/// The commands for BFRES models: what the model viewer draws and lists, the textures it colours them with, export of
+/// the BFRES inside its compression (MeshCodec, or a plugin's), and the embedded flag that loads its animation file.
 /// </summary>
 /// <remarks>Each takes the file the way the texture commands do: a file on disk, or an archive and a path inside it.</remarks>
 public static class ModelCommands
@@ -19,7 +19,6 @@ public static class ModelCommands
         commands["read-model"] = ReadModel;
         commands["model-textures"] = ModelTextures;
         commands["export-model"] = ExportModel;
-        commands["import-model"] = ImportModel;
         commands["set-load-attach-anim"] = SetLoadAttachAnim;
     }
 
@@ -299,49 +298,6 @@ public static class ModelCommands
         string name = c.Env.StripCompressedSuffix(Path.GetFileName(logical.Replace('\\', '/')));
         int index = name.LastIndexOf(".bfres", StringComparison.OrdinalIgnoreCase);
         return string.Concat((index >= 0 ? name[..(index + ".bfres".Length)] : name + ".bfres").Select(ch => char.IsAsciiLetterOrDigit(ch) || ch is '.' or '_' or '-' ? ch : '_'));
-    }
-
-    // ---- import-model <archive> <path or ""> <bfres file> ----
-
-    /// <summary>
-    /// Replaces the model with a BFRES from disk, compressed the way the file it replaces was. The new file is read back
-    /// before it is written, so one that wouldn't open again is never saved.
-    /// </summary>
-    private static JsonNode ImportModel(CommandContext c)
-    {
-        string archive = c.Arg(0);
-        string internalPath = c.Arg(1);
-        var (model, _, logical, _) = Load(c);
-        ModelContainers containers = ModelContainers.For(c);
-
-        // A picked file may itself be compressed, such as another .bfres.mc.
-        string picked = c.Arg(2);
-        byte[] bfres = containers.Unwrap(File.ReadAllBytes(picked), picked).Bfres;
-        if (!bfres.AsSpan().StartsWith("FRES"u8)) throw new InvalidDataException($"{Path.GetFileName(picked)} is not a BFRES file.");
-        ResFile imported;
-        try
-        {
-            imported = BfresFile.Read(bfres);
-        }
-        catch (Exception e) when (e is BfresSharp.Errors.BfresFormatException or BfresSharp.Errors.BfresUnsupportedException or ArgumentException or IndexOutOfRangeException)
-        {
-            throw new InvalidDataException($"{Path.GetFileName(picked)} could not be read as a BFRES: {e.Message}", e);
-        }
-
-        byte[] stored = containers.Wrap(bfres, model, logical);
-        if (!containers.Unwrap(stored, logical).Bfres.AsSpan().SequenceEqual(bfres))
-            throw new InvalidDataException($"The model compressed as {model.Description} did not decompress to the same BFRES, so nothing was written.");
-
-        if (internalPath.Length > 0) new Archives(c.Containers).WriteArchiveFileBytes(archive, internalPath, stored);
-        else Archives.AtomicWrite(archive, stored);
-
-        return new JsonObject
-        {
-            ["success"] = true,
-            ["compression"] = model.Description,
-            ["models"] = imported.Models.Count,
-            ["size"] = stored.Length,
-        };
     }
 
     // ---- set-load-attach-anim <archive> <path or ""> <on|off> ----

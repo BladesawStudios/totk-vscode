@@ -233,10 +233,6 @@ export class ModelViewerProvider implements vscode.CustomReadonlyEditorProvider 
                     } finally {
                         await load();
                     }
-                } else if (message.type === 'import' && !readOnly) {
-                    if (await this.importModel(uri)) {
-                        await load();
-                    }
                 }
             } catch (e) {
                 void vscode.window.showErrorMessage(`Model viewer: ${e instanceof Error ? e.message : String(e)}`);
@@ -289,25 +285,6 @@ export class ModelViewerProvider implements vscode.CustomReadonlyEditorProvider 
         return result.changed;
     }
 
-    /** Replaces the model with a BFRES from disk, compressed the way this file is. True when it was replaced. */
-    private async importModel(uri: vscode.Uri): Promise<boolean> {
-        const hostExe = this.requireHost();
-        const picked = await vscode.window.showOpenDialog({
-            title: 'Import BFRES (replace model)',
-            openLabel: 'Replace With This Model',
-            canSelectMany: false,
-            filters: { BFRES: ['bfres', 'mc', 'zs'] },
-        });
-        const file = picked?.[0]?.fsPath;
-        if (!file) {
-            return false;
-        }
-        const where = locate(uri);
-        const result = await runBridgeJsonAsync<{ compression: string }>(
-            hostExe, ['import-model', where.archive, where.inner, file], undefined, this.getBridgeEnv());
-        void vscode.window.showInformationMessage(`Model replaced (compressed as ${result.compression}).`);
-        return true;
-    }
 }
 
 function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): string {
@@ -480,7 +457,6 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
     <div class="props-panel">
         <div class="buttons">
             <button class="save-btn" id="exportBtn" disabled>Export BFRES</button>
-            ${readOnly ? '' : '<button class="save-btn" id="importBtn" disabled>Import BFRES</button>'}
         </div>
         <div id="props"></div>
     </div>
@@ -1083,9 +1059,7 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
         stage.classList.add(['bg-checker', 'bg-dark', 'bg-light'][bgState]);
     });
     const exportBtn = document.getElementById('exportBtn');
-    const importBtn = document.getElementById('importBtn');
     exportBtn.addEventListener('click', () => vscode.postMessage({ type: 'export' }));
-    if (importBtn) importBtn.addEventListener('click', () => vscode.postMessage({ type: 'import' }));
 
     // ---- the Textures tab: every texture the materials use, as a grid ----
 
@@ -1257,7 +1231,6 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
             if (gl) upload(message.info, message.geometry);
             renderProps(message.info);
             exportBtn.disabled = false;
-            if (importBtn) importBtn.disabled = false;
             const drawable = shapes.filter(s => s.vao).length;
             if (message.info.models.length === 0) setOverlay('This BFRES has no models (it holds animations or other data; see the list on the right).');
             else if (shapes.length === 0) setOverlay('This BFRES has no shapes to draw (it holds a skeleton or other data; see the list on the right).');

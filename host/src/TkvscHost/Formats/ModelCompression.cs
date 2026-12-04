@@ -17,10 +17,8 @@ public sealed class MeshCodecCompression : IModelCompression
             ?? throw new InvalidDataException($"The MeshCodec package could not be decoded ({status}).");
 
     /// <remarks>
-    /// A BFRES that says its geometry is in a mesh section gets the section of the file it replaces. That is only right
-    /// when the geometry is the same, so the package is decoded again and must give back the BFRES it was made from.
-    /// That is either a whole decoded package (an exported model), or just the file, as BfresSharp writes one whose
-    /// geometry stays in the section; BfresSharp refuses to write that when its geometry isn't the section's.
+    /// A BFRES that says its geometry is in a mesh section, as BfresSharp writes one whose geometry is unchanged, gets the
+    /// section of the file it replaces. The package is decoded again and must give back the file it was made from.
     /// </remarks>
     public byte[] Compress(byte[] bfres, byte[] original, string logicalPath)
     {
@@ -28,17 +26,11 @@ public sealed class MeshCodecCompression : IModelCompression
 
         if (IsCompressed(original) && McEncoder.FindFmshOffset(original) >= 0)
         {
-            // A decoded package is the file followed by the geometry decoded from the mesh section; only the file is packed.
-            int fileSize = (int)Math.Min(BitConverter.ToUInt32(bfres, 0x1C), (uint)bfres.Length);
-            byte[] packed = McEncoder.Repack(original, bfres.AsSpan(0, fileSize));
-            if (MeshCodec.DecompressMc(packed) is { } back
-                && (bfres.Length == fileSize ? back.AsSpan(0, Math.Min(fileSize, back.Length)).SequenceEqual(bfres) : back.AsSpan().SequenceEqual(bfres)))
-                return packed;
+            byte[] packed = McEncoder.Repack(original, bfres);
+            if (MeshCodec.DecompressMc(packed) is { } back && back.AsSpan().StartsWith(bfres)) return packed;
         }
 
-        throw new InvalidDataException(
-            "This BFRES says its geometry is in a MeshCodec mesh section, and the file it replaces has no matching one. " +
-            "Import a BFRES that keeps its geometry inside it (as Switch Toolbox saves them), or one exported from this file and left unchanged.");
+        throw new InvalidDataException("This model's geometry is in a MeshCodec mesh section that the file it replaces doesn't have, so it can't be written.");
     }
 }
 

@@ -65,7 +65,7 @@ public interface IPluginBuilder
 
 /// <summary>
 /// A compression that wraps a whole model file (BFRES), like Tears of the Kingdom's MeshCodec. The model viewer unwraps
-/// a file with the first compression that recognizes it, and wraps an imported model with the one its file used.
+/// a file with the first compression that recognizes it, and wraps it again with the same one when the file is changed.
 /// </summary>
 public interface IModelCompression
 {

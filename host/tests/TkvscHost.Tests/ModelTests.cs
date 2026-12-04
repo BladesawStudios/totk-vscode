@@ -97,7 +97,7 @@ public class ModelTests
     }
 
     [Fact]
-    public void A_MeshCodec_package_is_read_and_an_import_is_packed_the_same_way()
+    public void A_MeshCodec_package_is_read_and_exported_as_its_BFRES()
     {
         using Workspace w = new();
         byte[] bfres = Triangle();
@@ -107,12 +107,6 @@ public class ModelTests
         JsonObject result = Run(w, "read-model", null, path);
         Assert.Equal("MeshCodec", result["compression"]!.GetValue<string>());
         Assert.Equal(11, Positions(result)[7]);
-
-        string replacement = w.Path("new.bfres");
-        File.WriteAllBytes(replacement, bfres);
-        Assert.Equal("MeshCodec", Run(w, "import-model", null, path, "", replacement)["compression"]!.GetValue<string>());
-        Assert.True(File.ReadAllBytes(path).AsSpan().StartsWith("MCPK"u8));
-        Assert.Equal(bfres, MeshCodec.DecompressMc(File.ReadAllBytes(path)));
 
         JsonObject exported = Run(w, "export-model", null, path);
         Assert.Equal("tri.bfres", exported["name"]!.GetValue<string>());
@@ -132,11 +126,11 @@ public class ModelTests
 
         Assert.Equal("TestModel", Run(w, "read-model", plugin, path)["compression"]!.GetValue<string>());
 
-        // An import is wrapped by the plugin, and a MeshCodec package can be the source.
-        string replacement = w.Path("new.bfres.mc");
-        File.WriteAllBytes(replacement, McEncoder.CompressMc(bfres));
-        Run(w, "import-model", plugin, path, "", replacement);
-        Assert.Equal([.. "TMDL"u8.ToArray(), .. bfres], File.ReadAllBytes(path));
+        // A change is wrapped by the plugin again.
+        Run(w, "set-load-attach-anim", plugin, path, "", "on");
+        byte[] stored = File.ReadAllBytes(path);
+        Assert.True(stored.AsSpan().StartsWith("TMDL"u8));
+        Assert.True(BfresFile.Read(stored[4..]).ExternalFiles.ContainsKey(ModelCommands.LoadAttachAnimFlag));
     }
 
     [Theory]
@@ -169,18 +163,13 @@ public class ModelTests
     }
 
     [Fact]
-    public void Something_that_is_not_a_BFRES_is_refused_and_nothing_is_written()
+    public void Something_that_is_not_a_BFRES_is_refused()
     {
         using Workspace w = new();
-        string path = w.Path("tri.bfres");
-        byte[] original = Triangle();
-        File.WriteAllBytes(path, original);
         string junk = w.Path("junk.bfres");
         File.WriteAllBytes(junk, [1, 2, 3, 4, 5, 6, 7, 8]);
 
-        Assert.Throws<InvalidDataException>(() => Run(w, "import-model", null, path, "", junk));
         Assert.Throws<InvalidDataException>(() => Run(w, "read-model", null, junk));
-        Assert.Equal(original, File.ReadAllBytes(path));
     }
 
     [Fact]
