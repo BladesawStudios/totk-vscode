@@ -113,8 +113,9 @@ public static class ModelCommands
     private const int MaxThumbnailSize = 256;
 
     /// <summary>
-    /// A PNG of each material's colour texture, from a BNTX embedded in the BFRES or, for Tears of the Kingdom, the
-    /// romfs's <c>TexToGo</c> folder. Textures that can't be found or decoded are listed as missing.
+    /// A PNG of each material's colour texture, from a BNTX embedded in the BFRES or the romfs: Tears of the Kingdom's
+    /// <c>TexToGo</c> folder, or the <c>Tex</c> folder of a game that keeps one BNTX per texture (Ocarina of Time).
+    /// Textures that can't be found or decoded are listed as missing.
     /// </summary>
     /// <remarks>
     /// With <c>all</c>, every texture the materials use (and any in an embedded BNTX) as a thumbnail, with
@@ -217,7 +218,10 @@ public static class ModelCommands
 
     private sealed record Located(JsonObject Details, Func<(byte[] Rgba, int Width, int Height)?> Pixels);
 
-    /// <summary>Where a texture is (an embedded BNTX, or the romfs's TexToGo folder), what it is, and its pixels when asked for.</summary>
+    /// <summary>
+    /// Where a texture is (an embedded BNTX, the romfs's TexToGo folder, or a BNTX of its own in the romfs's Tex folder),
+    /// what it is, and its pixels when asked for.
+    /// </summary>
     private static Located? Locate(CommandContext c, string name, List<byte[]> embedded)
     {
         foreach (byte[] bntx in embedded)
@@ -250,6 +254,25 @@ public static class ModelCommands
                 ["mips"] = txtg.MipCount,
                 ["layers"] = Math.Max(txtg.LayerCount, 1),
             }, () => Textures.TxtgPixels(data));
+        }
+
+        foreach (string candidate in new[] { $"Tex/{name}.bntx.zs", $"Tex/{name}.bntx" })
+        {
+            string path = Path.Combine(c.Romfs, candidate.Replace('/', Path.DirectorySeparatorChar));
+            if (!File.Exists(path)) continue;
+            byte[] bntx = c.Containers.Decompress(Archives.ReadShared(path), path).Data;
+            if (BntxNames.ParseInfo(bntx).FirstOrDefault(t => t.Name == name) is not { } info) continue;
+            return new Located(new JsonObject
+            {
+                ["source"] = "bntx",
+                ["path"] = Path.GetFullPath(path),
+                ["romfsPath"] = candidate,
+                ["width"] = info.Width,
+                ["height"] = info.Height,
+                ["format"] = Textures.BntxFormatName(info.FormatId),
+                ["mips"] = info.MipCount,
+                ["layers"] = Math.Max(info.ArrayCount, 1),
+            }, () => Textures.BntxPixels(bntx, name));
         }
 
         return null;

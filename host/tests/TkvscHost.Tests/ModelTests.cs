@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Text.Json.Nodes;
+using BntxSharp;
 using BfresSharp;
 using BfresSharp.Container;
 using BfresSharp.Gx2;
@@ -215,6 +216,41 @@ public class ModelTests
         Assert.Equal(["Mt/_a0", "Mt2/_a0"], albedo["uses"]!.AsArray().Select(u => u!["material"]!.GetValue<string>() + "/" + u["sampler"]!.GetValue<string>()));
         Assert.False(all["details"]!["Tri_Nrm"]!["albedo"]!.GetValue<bool>());
         Assert.Equal("not found", all["missing"]!["Tri_Nrm"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void A_texture_with_a_BNTX_of_its_own_in_the_romfs_Tex_folder_is_found_as_Ocarina_of_Time_keeps_them()
+    {
+        ResFile file = BfresFile.Read(Triangle());
+        BfresSharp.Model.Material.Material material = file.Models["Tri"].Materials["Mt"];
+        material.TextureRefs.Add("Tri_Alb");
+        material.Samplers.Add("_a0", new BfresSharp.Model.Material.Sampler());
+
+        using Workspace w = new();
+        string path = w.Path("tri.bfres");
+        File.WriteAllBytes(path, BfresFile.Write(file));
+        string romfs = w.Path("romfs");
+        Directory.CreateDirectory(Path.Combine(romfs, "Tex"));
+        BntxSharp.BntxTexture texture = new() { Name = "Tri_Alb", Format = BntxSharp.SurfaceFormat.R8_G8_B8_A8_UNORM, Depth = 1, ArrayLength = 1, GobLayout = BntxSharp.Tegra.GobLayout.Switch2 };
+        texture.ReplaceFromDds(new TexSharp.DdsImage(8, 8, TexSharp.TextureFormat.Rgba8, [Enumerable.Repeat((byte)0x80, 8 * 8 * 4).ToArray()]));
+        BntxSharp.BntxFile bntx = new() { Platform = BntxSharp.BntxPlatform.Switch2 };
+        bntx.Textures.Add(texture);
+        File.WriteAllBytes(Path.Combine(romfs, "Tex", "Tri_Alb.bntx"), bntx.Save());
+
+        Env env = TkvscHost.Env.From(name => name switch
+        {
+            "TKVSC_COMPRESSION_BACKEND" => "plain-zstd-yaz0",
+            "TKVSC_ROMFS" => romfs,
+            _ => null,
+        });
+        JsonObject all = (JsonObject)Commands.Find("model-textures")!(new CommandContext("model-textures", [path, "", "all"], env, () => [], null));
+
+        Assert.Empty(all["missing"]!.AsObject());
+        JsonObject details = all["details"]!["Tri_Alb"]!.AsObject();
+        Assert.Equal("bntx", details["source"]!.GetValue<string>());
+        Assert.Equal("Tex/Tri_Alb.bntx", details["romfsPath"]!.GetValue<string>());
+        Assert.Equal(8, details["width"]!.GetValue<int>());
+        File.Delete(all["textures"]!["Tri_Alb"]!.GetValue<string>());
     }
 
     [Fact]

@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { runBridgeJsonAsync } from './bridge';
-import { getDiskArchivePath, getLocatorInsideDiskArchive, isPathInsideArchive } from './archives';
+import { getDiskArchivePath, getLocatorInsideDiskArchive, isPathInsideArchive, isTxtgFile } from './archives';
 import { logger } from './logger';
 import { DumpTreeItem, toDumpUri } from './dumpTree';
 import { isEditableFile, toTotkDiskUri } from './editableFiles';
@@ -189,7 +189,7 @@ export class ModelViewerProvider implements vscode.CustomReadonlyEditorProvider 
                 }
                 texturePaths = {};
                 for (const [name, details] of Object.entries(result.details)) {
-                    if (details.source === 'txtg' && details.path) {
+                    if (details.path) {
                         texturePaths[name] = details.path;
                     }
                 }
@@ -212,8 +212,9 @@ export class ModelViewerProvider implements vscode.CustomReadonlyEditorProvider 
                 } else if (message.type === 'openTexture' && message.name) {
                     const file = texturePaths[message.name];
                     if (file) {
-                        // The romfs's copy, read-only, as the Game Dump view opens it.
-                        await vscode.commands.executeCommand('totk-editor.openBntxTexture', toDumpUri(vscode.Uri.file(file)));
+                        // The romfs's copy, read-only, as the Game Dump view opens it; a BNTX at the texture inside it.
+                        const dumpUri = toDumpUri(vscode.Uri.file(file));
+                        await vscode.commands.executeCommand('totk-editor.openBntxTexture', isTxtgFile(file) ? dumpUri : vscode.Uri.joinPath(dumpUri, message.name));
                     }
                 } else if (message.type === 'addTextureToActiveProject' && message.name) {
                     const file = texturePaths[message.name];
@@ -1107,7 +1108,7 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
         const d = allTextures.details[name] || { source: 'missing', uses: [] };
         const url = allTextures.urls[name];
         const reason = allTextures.missing[name];
-        const openable = d.source === 'txtg' && !!url;
+        const openable = !!d.path && !!url;
         const small = d.width && d.height && Math.max(d.width, d.height) < 128;
         const thumb = url
             ? '<img src="' + url + '" alt="">'
@@ -1116,10 +1117,10 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
         if (d.width) meta.push(d.width + '\\u00d7' + d.height + (d.layers > 1 ? ' \\u00d7 ' + d.layers + ' layers' : ''));
         if (d.format) meta.push(esc(d.format));
         if (d.mips) meta.push(d.mips + ' mip' + (d.mips === 1 ? '' : 's'));
-        const where = d.source === 'bntx' ? 'embedded BNTX' : d.source === 'txtg' ? esc(d.romfsPath || 'TexToGo') : '';
+        const where = d.romfsPath ? esc(d.romfsPath) : d.source === 'bntx' ? 'embedded BNTX' : '';
         const uses = (d.uses || []).map(u => esc(u.material) + ' <span class="muted">' + esc(u.sampler || '?') + '</span>'
             + (u.animation ? ' <span class="muted" title="Switched in by this texture pattern animation">\\u00b7 ' + esc(u.animation) + '</span>' : ''));
-        const title = name + (openable ? '\\nClick to open in the texture viewer' : d.source === 'bntx' ? '\\nEmbedded in this BFRES' : '');
+        const title = name + (openable ? '\\nClick to open in the texture viewer' : d.source === 'bntx' && !d.path ? '\\nEmbedded in this BFRES' : '');
         return '<div class="tile' + (openable ? ' openable' : '') + '" data-name="' + esc(name) + '" title="' + esc(title) + '">'
             + '<div class="thumb' + (small ? '' : ' big') + '">' + thumb + '</div>'
             + '<div class="tile-info">'
@@ -1185,7 +1186,7 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
         closeMenu();
         const name = tile.dataset.name;
         const inRomfs = tile.classList.contains('openable');
-        const why = inRomfs ? '' : ' title="Only a texture from the romfs\\'s TexToGo folder can be"';
+        const why = inRomfs ? '' : ' title="Only a texture from the romfs can be"';
         menu = document.createElement('div');
         menu.className = 'menu';
         menu.innerHTML = '<div class="menu-item' + (inRomfs ? '' : ' disabled') + '" data-action="openTexture"' + why + '>Open in Texture Viewer</div>'
