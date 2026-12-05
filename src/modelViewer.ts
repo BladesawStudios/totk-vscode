@@ -212,7 +212,7 @@ export class ModelViewerProvider implements vscode.CustomReadonlyEditorProvider 
             }
         };
 
-        panel.webview.onDidReceiveMessage(async (message: { type: string; name?: string; on?: boolean }) => {
+        panel.webview.onDidReceiveMessage(async (message: { type: string; name?: string; on?: boolean; model?: string; material?: string }) => {
             try {
                 if (message.type === 'ready') {
                     await load();
@@ -236,6 +236,15 @@ export class ModelViewerProvider implements vscode.CustomReadonlyEditorProvider 
                     await this.exportModel(uri);
                 } else if (message.type === 'editPatternsText') {
                     await openPatternsText(message.name === 'anim' ? animPath : undefined, uri);
+                } else if (message.type === 'setMaterialVisible' && !readOnly && typeof message.on === 'boolean' && message.model && message.material) {
+                    // Not reloaded, so the view stays where it is; the webview puts the box back if nothing was written.
+                    let ok = false;
+                    try {
+                        await this.setMaterialVisible(uri, message.model, message.material, message.on);
+                        ok = true;
+                    } finally {
+                        void panel.webview.postMessage({ type: 'materialVisible', model: message.model, material: message.material, visible: ok ? message.on : !message.on });
+                    }
                 } else if (message.type === 'setLoadAttachAnim' && !readOnly && typeof message.on === 'boolean') {
                     // Reloaded either way, which also puts the button back if nothing was written.
                     try {
@@ -284,6 +293,14 @@ export class ModelViewerProvider implements vscode.CustomReadonlyEditorProvider 
      * Adds or removes the empty `LoadAttachAnim.flag` the model embeds to make the game load its `Prefix.anim.bfres.zs`.
      * True when the file changed.
      */
+    /** Sets a material's visibility flag in the file. */
+    private async setMaterialVisible(uri: vscode.Uri, model: string, material: string, on: boolean): Promise<void> {
+        const hostExe = this.requireHost();
+        const where = locate(uri);
+        await runBridgeJsonAsync<{ changed: boolean }>(
+            hostExe, ['set-material-visible', where.archive, where.inner, model, material, on ? 'on' : 'off'], undefined, this.getBridgeEnv());
+    }
+
     private async setLoadAttachAnim(uri: vscode.Uri, on: boolean): Promise<boolean> {
         const hostExe = this.requireHost();
         const where = locate(uri);
@@ -414,7 +431,7 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
     tr.shape-row td:first-child { width: auto; color: var(--vscode-foreground, #ddd); white-space: normal; word-break: break-all; }
     tr.shape-row td:last-child { width: 90px; font-weight: 400; color: var(--vscode-descriptionForeground, #999); text-align: right; word-break: normal; }
     tr.shape-row.selected td { background: var(--vscode-list-activeSelectionBackground, #094771); color: var(--vscode-list-activeSelectionForeground, #fff); }
-    tr.shape-row.hidden td:first-child { opacity: .5; text-decoration: line-through; }
+    tr.shape-row.hidden td:first-child, tr.material-row.hidden td:first-child { opacity: .5; text-decoration: line-through; }
     .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
     .muted { color: var(--vscode-descriptionForeground, #999); font-weight: 400; }
     .warn { color: #e8a040; font-weight: 400; }
@@ -631,7 +648,7 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
         gl.enable(gl.POLYGON_OFFSET_FILL);
         gl.polygonOffset(1, 1);
         shapes.forEach((shape, i) => {
-            if (!shape.visible || !shape.vao) return;
+            if (!shape.visible || !shape.vao || (shape.material && shape.material.visible === false)) return;
             const texName = shapeTexture(shape);
             const tex = useTextures && texName ? textures[texName] : undefined;
             gl.uniform1i(loc.uMode, showNormals && shape.hasNormal ? 2 : tex ? 1 : 0);
@@ -648,7 +665,7 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
         if (wireframe) {
             gl.uniform1i(loc.uMode, 3);
             shapes.forEach((shape, i) => {
-                if (!shape.visible || !shape.vao) return;
+                if (!shape.visible || !shape.vao || (shape.material && shape.material.visible === false)) return;
                 if (!shape.lineVao) buildLines(shape);
                 gl.uniform3fv(loc.uColor, i === selected ? [1, 0.8, 0.2] : [0.1, 0.1, 0.1]);
                 gl.bindVertexArray(shape.lineVao);
@@ -955,7 +972,7 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
             ].join(''));
         }
 
-        for (const m of info.models) {
+        info.models.forEach((m, modelIndex) => {
             let rows = '';
             for (const mat of m.materials) {
                 const textureList = mat.textures.map(t => {
@@ -963,12 +980,14 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
                     const flag = isAlbedo && missingTextures[t.name] ? ' <span class="warn" title="' + esc(missingTextures[t.name]) + '">(not found)</span>' : '';
                     return '<span class="muted">' + esc(t.sampler) + '</span> ' + (isAlbedo ? '<b>' + esc(t.name) + '</b>' : esc(t.name)) + flag;
                 });
-                rows += row(mat.name, esc(mat.shadingModel || mat.shaderArchive || '') + (mat.visible ? '' : ' <span class="warn">(hidden)</span>')
-                    + (textureList.length ? '<br>' + textureList.join('<br>') : ''));
+                const toggle = '<input type="checkbox" data-material-model="' + modelIndex + '" data-material="' + esc(mat.name) + '"' + (mat.visible ? ' checked' : '')
+                    + (READ_ONLY ? ' disabled' : '') + ' title="Visibility flag: the game does not draw a hidden material">';
+                rows += '<tr class="material-row' + (mat.visible ? '' : ' hidden') + '"><td title="' + esc(mat.name) + '">' + toggle + esc(mat.name) + '</td><td>'
+                    + esc(mat.shadingModel || mat.shaderArchive || '') + (textureList.length ? '<br>' + textureList.join('<br>') : '') + '</td></tr>';
             }
             html += section('Materials' + (info.models.length > 1 ? ': ' + m.name : ''), rows || row('', '<span class="muted">none</span>'), true);
             html += section('Skeleton' + (info.models.length > 1 ? ': ' + m.name : ''), row('Bones', m.bones.length + (m.bones.length ? '<br><span class="muted">' + m.bones.slice(0, 200).map(esc).join(', ') + (m.bones.length > 200 ? ', ...' : '') + '</span>' : '')), true);
-        }
+        });
 
         const a = info.animations || {};
         const animRows = [
@@ -1019,6 +1038,15 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
         if (el.closest('.pattern-frame') || el.id === 'patternSelect') return;
         const header = el.closest('.prop-section-header');
         if (header) { header.parentElement.classList.toggle('collapsed'); return; }
+        if (el.dataset && el.dataset.materialModel !== undefined) {
+            const model = currentInfo.models[Number(el.dataset.materialModel)];
+            const mat = model && model.materials.find(x => x.name === el.dataset.material);
+            if (!mat || READ_ONLY) return;
+            setMaterialVisible(model.name, mat.name, el.checked);
+            el.disabled = true;
+            vscode.postMessage({ type: 'setMaterialVisible', model: model.name, material: mat.name, on: el.checked });
+            return;
+        }
         if (el.dataset && el.dataset.toggle !== undefined) {
             const shape = shapes[Number(el.dataset.toggle)];
             shape.visible = el.checked;
@@ -1240,7 +1268,27 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
         }
     });
 
+    // Draws a material shown or hidden and ticks its box to match.
+    function setMaterialVisible(modelName, materialName, visible) {
+        const model = currentInfo && currentInfo.models.find(m => m.name === modelName);
+        const mat = model && model.materials.find(x => x.name === materialName);
+        if (!mat) return;
+        mat.visible = visible;
+        const modelIndex = currentInfo.models.indexOf(model);
+        for (const box of props.querySelectorAll('input[data-material-model="' + modelIndex + '"]')) {
+            if (box.dataset.material !== materialName) continue;
+            box.checked = visible;
+            box.disabled = READ_ONLY;
+            box.closest('tr').classList.toggle('hidden', !visible);
+        }
+        requestDraw();
+    }
+
     async function handle(message) {
+        if (message.type === 'materialVisible') {
+            setMaterialVisible(message.model, message.material, message.visible);
+            return;
+        }
         if (message.type === 'model') {
             currentInfo = message.info;
             patterns = message.info.texturePatterns || [];

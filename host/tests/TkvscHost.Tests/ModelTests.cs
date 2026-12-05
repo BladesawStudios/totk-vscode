@@ -163,6 +163,38 @@ public class ModelTests
         Assert.Equal(positions, Positions(read));
     }
 
+    [Theory]
+    [InlineData("tri.bfres")]
+    [InlineData("tri.bfres.mc")]
+    public void A_materials_visibility_flag_is_set_and_the_model_is_otherwise_unchanged(string name)
+    {
+        using Workspace w = new();
+        string path = w.Path(name);
+        byte[] original = Triangle();
+        File.WriteAllBytes(path, name.EndsWith(".mc") ? McEncoder.CompressMc(original) : original);
+        float[] positions = Positions(Run(w, "read-model", null, path));
+        uint flags = BfresFile.Read(original).Models["Tri"].Materials["Mt"].Flags;
+
+        Assert.True(Run(w, "set-material-visible", null, path, "", "Tri", "Mt", "off")["changed"]!.GetValue<bool>());
+        JsonObject read = Run(w, "read-model", null, path);
+        Assert.False(read["models"]![0]!["materials"]![0]!["visible"]!.GetValue<bool>());
+        Assert.Equal(positions, Positions(read));
+        byte[] bfres = ModelContainers.For(new CommandContext("read-model", [], w.Env(), () => [], null)).Unwrap(File.ReadAllBytes(path), path).Bfres;
+        Assert.Equal(flags & ~1u, BfresFile.Read(bfres).Models["Tri"].Materials["Mt"].Flags);
+
+        byte[] hidden = File.ReadAllBytes(path);
+        Assert.False(Run(w, "set-material-visible", null, path, "", "Tri", "Mt", "off")["changed"]!.GetValue<bool>());
+        Assert.Equal(hidden, File.ReadAllBytes(path));
+
+        Assert.True(Run(w, "set-material-visible", null, path, "", "Tri", "Mt", "on")["changed"]!.GetValue<bool>());
+        read = Run(w, "read-model", null, path);
+        Assert.True(read["models"]![0]!["materials"]![0]!["visible"]!.GetValue<bool>());
+        Assert.Equal(positions, Positions(read));
+        if (!name.EndsWith(".mc")) Assert.Equal(original, File.ReadAllBytes(path));
+
+        Assert.Throws<ArgumentException>(() => Run(w, "set-material-visible", null, path, "", "Tri", "Nope", "off"));
+    }
+
     [Fact]
     public void Something_that_is_not_a_BFRES_is_refused()
     {

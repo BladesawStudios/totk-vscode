@@ -20,6 +20,7 @@ public static class ModelCommands
         commands["model-textures"] = ModelTextures;
         commands["export-model"] = ExportModel;
         commands["set-load-attach-anim"] = SetLoadAttachAnim;
+        commands["set-material-visible"] = SetMaterialVisible;
     }
 
     /// <summary>
@@ -370,21 +371,49 @@ public static class ModelCommands
     /// </summary>
     private static JsonNode SetLoadAttachAnim(CommandContext c)
     {
-        string archive = c.Arg(0), internalPath = c.Arg(1);
-        bool on = c.Arg(2) switch
-        {
-            "on" => true,
-            "off" => false,
-            var other => throw new ArgumentException($"Expected on or off, not {other}."),
-        };
+        bool on = OnOff(c.Arg(2));
         var (model, file, logical, _) = Load(c);
         if (file.ExternalFiles.ContainsKey(LoadAttachAnimFlag) == on)
             return new JsonObject { ["success"] = true, ["loadAttachAnim"] = on, ["changed"] = false };
 
-        ModelGeometry.Result before = ModelGeometry.Build(file);
         if (on) file.ExternalFiles.Add(LoadAttachAnimFlag, new ExternalFile { Data = ReadOnlyMemory<byte>.Empty });
         else file.ExternalFiles.Remove(LoadAttachAnimFlag);
+        int size = Save(c, model, file, logical, back => back.ExternalFiles.ContainsKey(LoadAttachAnimFlag) == on);
+        return new JsonObject { ["success"] = true, ["loadAttachAnim"] = on, ["changed"] = true, ["size"] = size };
+    }
 
+    // ---- set-material-visible <archive> <path or ""> <model> <material> <on|off> ----
+
+    /// <summary>Sets a material's visibility flag, the low bit of its flags, which the game reads to draw it or not.</summary>
+    private static JsonNode SetMaterialVisible(CommandContext c)
+    {
+        string modelName = c.Arg(2), materialName = c.Arg(3);
+        bool on = OnOff(c.Arg(4));
+        var (model, file, logical, _) = Load(c);
+        if (!file.Models.TryGetValue(modelName, out ResModel? resModel)) throw new ArgumentException($"The file has no model named {modelName}.");
+        if (!resModel.Materials.TryGetValue(materialName, out var material)) throw new ArgumentException($"{modelName} has no material named {materialName}.");
+        if (material.Visible == on)
+            return new JsonObject { ["success"] = true, ["visible"] = on, ["changed"] = false };
+
+        material.Visible = on;
+        int size = Save(c, model, file, logical, back => back.Models[modelName].Materials[materialName].Visible == on);
+        return new JsonObject { ["success"] = true, ["visible"] = on, ["changed"] = true, ["size"] = size };
+    }
+
+    private static bool OnOff(string value) => value switch
+    {
+        "on" => true,
+        "off" => false,
+        _ => throw new ArgumentException($"Expected on or off, not {value}."),
+    };
+
+    /// <summary>
+    /// Writes a changed model back where it came from, in its own compression, once it reads back with the same
+    /// geometry and materials as <paramref name="file"/> and <paramref name="applied"/> holds. Returns the stored size.
+    /// </summary>
+    private static int Save(CommandContext c, UnwrappedModel model, ResFile file, string logical, Func<ResFile, bool> applied)
+    {
+        ModelGeometry.Result expected = ModelGeometry.Build(file);
         byte[] bfres;
         try
         {
@@ -403,11 +432,12 @@ public static class ModelCommands
         byte[] stored = containers.Wrap(bfres, model, logical);
         ResFile back = BfresFile.Read(containers.Unwrap(stored, logical).Bfres);
         ModelGeometry.Result after = ModelGeometry.Build(back);
-        if (back.ExternalFiles.ContainsKey(LoadAttachAnimFlag) != on || !after.Geometry.AsSpan().SequenceEqual(before.Geometry) || !JsonNode.DeepEquals(after.Info, before.Info))
+        if (!applied(back) || !after.Geometry.AsSpan().SequenceEqual(expected.Geometry) || !JsonNode.DeepEquals(after.Info, expected.Info))
             throw new InvalidDataException("The model written back did not read the same, so nothing was saved.");
 
+        string archive = c.Arg(0), internalPath = c.Arg(1);
         if (internalPath.Length > 0) new Archives(c.Containers).WriteArchiveFileBytes(archive, internalPath, stored);
         else Archives.AtomicWrite(archive, stored);
-        return new JsonObject { ["success"] = true, ["loadAttachAnim"] = on, ["changed"] = true, ["size"] = stored.Length };
+        return stored.Length;
     }
 }
