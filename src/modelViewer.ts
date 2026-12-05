@@ -367,9 +367,11 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
     .tool:hover { background: var(--vscode-toolbar-activeBackground, rgba(99,102,103,.31)); border-color: var(--vscode-panel-border, #444); }
     .tool.on { border-color: var(--vscode-focusBorder, #007acc); }
     .hint { font-size: 11px; color: var(--vscode-descriptionForeground, #999); user-select: none; }
-    .toolbar { max-width: 512px; }
+    /* The picture's width, which its toolbar wraps to. */
+    :root { --stage: clamp(256px, calc(100vw - 460px), 512px); }
+    .toolbar { max-width: var(--stage); }
     /* A fixed square, like the texture viewer's picture, shrinking only when the editor is narrow. */
-    .stage { position: relative; width: clamp(256px, calc(100vw - 460px), 512px); aspect-ratio: 1; border: 1px solid var(--vscode-panel-border, #444); }
+    .stage { position: relative; width: var(--stage); aspect-ratio: 1; border: 1px solid var(--vscode-panel-border, #444); }
     .stage.bg-checker { background: repeating-conic-gradient(#333 0% 25%, #222 0% 50%) 0 0 / 16px 16px; }
     .stage.bg-dark { background: #111; }
     .stage.bg-light { background: #ddd; }
@@ -416,6 +418,16 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
     .pattern-frame .tool { height: 22px; min-width: 26px; padding: 0 4px; font-size: 10px; }
     .pattern-frame input[type=range] { flex: 1; min-width: 60px; }
     .pattern-frame span { font-weight: 400; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    /* Too narrow for the picture and the panel side by side: the panel goes under the picture. */
+    @media (max-width: 760px) {
+        body { padding: 10px 12px 16px; }
+        .main { flex-direction: column; align-items: stretch; gap: 16px; }
+        .view-panel { align-items: center; }
+        .toolbar { max-width: none; justify-content: center; }
+        :root { --stage: min(512px, calc(100vw - 24px)); }
+        .props-panel { min-width: 0; max-width: none; max-height: none; overflow: visible; }
+        .buttons { justify-content: flex-start; }
+    }
 </style>
 </head>
 <body>
