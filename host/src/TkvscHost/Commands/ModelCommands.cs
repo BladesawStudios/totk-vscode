@@ -166,6 +166,7 @@ public static class ModelCommands
                 foreach (BntxNames.Info info in BntxNames.ParseInfo(bntx))
                     if (!uses.ContainsKey(info.Name) && !wanted.Contains(info.Name)) wanted.Add(info.Name);
 
+        string[] roots = TextureRoots(c);
         int maxSize = all ? MaxThumbnailSize : MaxTextureSize;
         ConcurrentDictionary<string, string> found = new(StringComparer.Ordinal);
         ConcurrentDictionary<string, string> missing = new(StringComparer.Ordinal);
@@ -174,7 +175,7 @@ public static class ModelCommands
         {
             try
             {
-                if (Locate(c, name, embedded) is not { } located)
+                if (Locate(c, name, embedded, roots) is not { } located)
                 {
                     missing[name] = "not found";
                     return;
@@ -219,10 +220,36 @@ public static class ModelCommands
     private sealed record Located(JsonObject Details, Func<(byte[] Rgba, int Width, int Height)?> Pixels);
 
     /// <summary>
-    /// Where a texture is (an embedded BNTX, the romfs's TexToGo folder, or a BNTX of its own in the romfs's Tex folder),
-    /// what it is, and its pixels when asked for.
+    /// The romfs folders to look for textures in: the mod's own, when the model is in a <c>romfs</c> folder (or a
+    /// <c>Model</c> folder) other than the game dump's, then the game dump's.
     /// </summary>
-    private static Located? Locate(CommandContext c, string name, List<byte[]> embedded)
+    private static string[] TextureRoots(CommandContext c)
+    {
+        List<string> roots = [];
+        string? dump = c.Romfs.Length > 0 ? Path.GetFullPath(c.Romfs).TrimEnd(Path.DirectorySeparatorChar) : null;
+        DirectoryInfo? folder = new FileInfo(Path.GetFullPath(c.Arg(0))).Directory;
+        for (DirectoryInfo? d = folder; d is not null; d = d.Parent)
+            if (d.Name.Equals("romfs", StringComparison.OrdinalIgnoreCase))
+            {
+                roots.Add(d.FullName.TrimEnd(Path.DirectorySeparatorChar));
+                break;
+            }
+        if (roots.Count == 0 && folder is { Parent: { } parent } && folder.Name.Equals("Model", StringComparison.OrdinalIgnoreCase))
+            roots.Add(parent.FullName.TrimEnd(Path.DirectorySeparatorChar));
+
+        if (dump is not null)
+        {
+            roots.RemoveAll(r => r.Equals(dump, StringComparison.OrdinalIgnoreCase));
+            roots.Add(dump);
+        }
+        return [.. roots];
+    }
+
+    /// <summary>
+    /// Where a texture is (an embedded BNTX, a romfs's TexToGo folder, or a BNTX of its own in a romfs's Tex folder), what it
+    /// is, and its pixels when asked for. <c>mod</c> marks one found in the mod's romfs rather than the game dump's.
+    /// </summary>
+    private static Located? Locate(CommandContext c, string name, List<byte[]> embedded, string[] roots)
     {
         foreach (byte[] bntx in embedded)
             if (BntxNames.ParseInfo(bntx).FirstOrDefault(t => t.Name == name) is { } info)
@@ -236,10 +263,22 @@ public static class ModelCommands
                     ["layers"] = Math.Max(info.ArrayCount, 1),
                 }, () => Textures.BntxPixels(bntx, name));
 
-        if (c.Romfs.Length == 0) return null;
+        foreach (string root in roots)
+            if (LocateIn(c, name, root) is { } located)
+            {
+                if (c.Romfs.Length == 0 || !root.Equals(Path.GetFullPath(c.Romfs).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+                    located.Details["mod"] = true;
+                return located;
+            }
+
+        return null;
+    }
+
+    private static Located? LocateIn(CommandContext c, string name, string romfs)
+    {
         foreach (string candidate in new[] { $"TexToGo/{name}.txtg", $"TexToGo/{name}.txtg.zs" })
         {
-            string path = Path.Combine(c.Romfs, candidate.Replace('/', Path.DirectorySeparatorChar));
+            string path = Path.Combine(romfs, candidate.Replace('/', Path.DirectorySeparatorChar));
             if (!File.Exists(path)) continue;
             byte[] data = c.Containers.Decompress(Archives.ReadShared(path), path).Data;
             TxtgFile txtg = TxtgFile.FromBytes(data);
@@ -258,7 +297,7 @@ public static class ModelCommands
 
         foreach (string candidate in new[] { $"Tex/{name}.bntx.zs", $"Tex/{name}.bntx" })
         {
-            string path = Path.Combine(c.Romfs, candidate.Replace('/', Path.DirectorySeparatorChar));
+            string path = Path.Combine(romfs, candidate.Replace('/', Path.DirectorySeparatorChar));
             if (!File.Exists(path)) continue;
             byte[] bntx = c.Containers.Decompress(Archives.ReadShared(path), path).Data;
             if (BntxNames.ParseInfo(bntx).FirstOrDefault(t => t.Name == name) is not { } info) continue;

@@ -218,39 +218,85 @@ public class ModelTests
         Assert.Equal("not found", all["missing"]!["Tri_Nrm"]!.GetValue<string>());
     }
 
-    [Fact]
-    public void A_texture_with_a_BNTX_of_its_own_in_the_romfs_Tex_folder_is_found_as_Ocarina_of_Time_keeps_them()
+    /// <summary>A model whose material uses the given textures, the first on the colour sampler.</summary>
+    private static byte[] TriangleUsing(params string[] textures)
     {
         ResFile file = BfresFile.Read(Triangle());
         BfresSharp.Model.Material.Material material = file.Models["Tri"].Materials["Mt"];
-        material.TextureRefs.Add("Tri_Alb");
-        material.Samplers.Add("_a0", new BfresSharp.Model.Material.Sampler());
+        for (int i = 0; i < textures.Length; i++)
+        {
+            material.TextureRefs.Add(textures[i]);
+            material.Samplers.Add(i == 0 ? "_a0" : $"_n{i - 1}", new BfresSharp.Model.Material.Sampler());
+        }
+        return BfresFile.Write(file);
+    }
 
-        using Workspace w = new();
-        string path = w.Path("tri.bfres");
-        File.WriteAllBytes(path, BfresFile.Write(file));
-        string romfs = w.Path("romfs");
+    /// <summary>A Switch 2 BNTX holding one grey texture of the given name and size, at <paramref name="romfs"/>/Tex.</summary>
+    private static void WriteTexBntx(string romfs, string name, int size)
+    {
         Directory.CreateDirectory(Path.Combine(romfs, "Tex"));
-        BntxSharp.BntxTexture texture = new() { Name = "Tri_Alb", Format = BntxSharp.SurfaceFormat.R8_G8_B8_A8_UNORM, Depth = 1, ArrayLength = 1, GobLayout = BntxSharp.Tegra.GobLayout.Switch2 };
-        texture.ReplaceFromDds(new TexSharp.DdsImage(8, 8, TexSharp.TextureFormat.Rgba8, [Enumerable.Repeat((byte)0x80, 8 * 8 * 4).ToArray()]));
+        BntxSharp.BntxTexture texture = new() { Name = name, Format = BntxSharp.SurfaceFormat.R8_G8_B8_A8_UNORM, Depth = 1, ArrayLength = 1, GobLayout = BntxSharp.Tegra.GobLayout.Switch2 };
+        texture.ReplaceFromDds(new TexSharp.DdsImage(size, size, TexSharp.TextureFormat.Rgba8, [Enumerable.Repeat((byte)0x80, size * size * 4).ToArray()]));
         BntxSharp.BntxFile bntx = new() { Platform = BntxSharp.BntxPlatform.Switch2 };
         bntx.Textures.Add(texture);
-        File.WriteAllBytes(Path.Combine(romfs, "Tex", "Tri_Alb.bntx"), bntx.Save());
+        File.WriteAllBytes(Path.Combine(romfs, "Tex", name + ".bntx"), bntx.Save());
+    }
 
+    private static JsonObject AllTextures(string model, string dump)
+    {
         Env env = TkvscHost.Env.From(name => name switch
         {
             "TKVSC_COMPRESSION_BACKEND" => "plain-zstd-yaz0",
-            "TKVSC_ROMFS" => romfs,
+            "TKVSC_ROMFS" => dump,
             _ => null,
         });
-        JsonObject all = (JsonObject)Commands.Find("model-textures")!(new CommandContext("model-textures", [path, "", "all"], env, () => [], null));
+        JsonObject all = (JsonObject)Commands.Find("model-textures")!(new CommandContext("model-textures", [model, "", "all"], env, () => [], null));
+        foreach (var (_, png) in all["textures"]!.AsObject()) File.Delete(png!.GetValue<string>());
+        return all;
+    }
+
+    [Fact]
+    public void A_texture_with_a_BNTX_of_its_own_in_the_romfs_Tex_folder_is_found_as_Ocarina_of_Time_keeps_them()
+    {
+        using Workspace w = new();
+        string path = w.Path("tri.bfres");
+        File.WriteAllBytes(path, TriangleUsing("Tri_Alb"));
+        string romfs = w.Path("romfs");
+        WriteTexBntx(romfs, "Tri_Alb", 8);
+
+        JsonObject all = AllTextures(path, romfs);
 
         Assert.Empty(all["missing"]!.AsObject());
         JsonObject details = all["details"]!["Tri_Alb"]!.AsObject();
         Assert.Equal("bntx", details["source"]!.GetValue<string>());
         Assert.Equal("Tex/Tri_Alb.bntx", details["romfsPath"]!.GetValue<string>());
         Assert.Equal(8, details["width"]!.GetValue<int>());
-        File.Delete(all["textures"]!["Tri_Alb"]!.GetValue<string>());
+        Assert.Null(details["mod"]);
+    }
+
+    [Fact]
+    public void A_mods_own_textures_are_used_before_the_game_dumps()
+    {
+        using Workspace w = new();
+        string dump = w.Path("dump");
+        WriteTexBntx(dump, "Tri_Alb", 8);
+        WriteTexBntx(dump, "Tri_Nrm", 8);
+        string mod = w.Path(Path.Combine("MyMod", "romfs"));
+        WriteTexBntx(mod, "Tri_Alb", 16);
+        Directory.CreateDirectory(Path.Combine(mod, "Model"));
+        string path = Path.Combine(mod, "Model", "Tri.Tri.bfres");
+        File.WriteAllBytes(path, TriangleUsing("Tri_Alb", "Tri_Nrm"));
+
+        JsonObject all = AllTextures(path, dump);
+
+        Assert.Empty(all["missing"]!.AsObject());
+        JsonObject albedo = all["details"]!["Tri_Alb"]!.AsObject();
+        Assert.Equal(16, albedo["width"]!.GetValue<int>());
+        Assert.True(albedo["mod"]!.GetValue<bool>());
+        Assert.Equal(Path.Combine(mod, "Tex", "Tri_Alb.bntx"), albedo["path"]!.GetValue<string>());
+        JsonObject normal = all["details"]!["Tri_Nrm"]!.AsObject();
+        Assert.Equal(8, normal["width"]!.GetValue<int>());
+        Assert.Null(normal["mod"]);
     }
 
     [Fact]

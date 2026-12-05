@@ -5,6 +5,7 @@ import { runBridgeJsonAsync } from './bridge';
 import { getDiskArchivePath, getLocatorInsideDiskArchive, isPathInsideArchive, isTxtgFile } from './archives';
 import { logger } from './logger';
 import { DumpTreeItem, toDumpUri } from './dumpTree';
+import { toSarcUri } from './archiveTree';
 import { isEditableFile, toTotkDiskUri } from './editableFiles';
 import { resolveRomfsPath } from './romfs';
 
@@ -34,6 +35,8 @@ interface ModelTextures {
 interface TextureDetails {
     source: 'txtg' | 'bntx' | 'missing';
     path?: string;
+    /** Found in the mod's own romfs, not the game dump's. */
+    mod?: boolean;
     romfsPath?: string;
     width?: number;
     height?: number;
@@ -174,6 +177,8 @@ export class ModelViewerProvider implements vscode.CustomReadonlyEditorProvider 
 
         // The grid's textures, read when the Textures tab is first opened; the files a tile can open.
         let texturePaths: Record<string, string> = {};
+        // Those found in the mod's own romfs, which open as the project's files rather than the dump's.
+        let modTextures = new Set<string>();
         const loadAll = async (): Promise<void> => {
             const hostExe = this.getHost();
             if (!hostExe) {
@@ -188,9 +193,13 @@ export class ModelViewerProvider implements vscode.CustomReadonlyEditorProvider 
                     thumbnails[name] = await readAndDelete(file);
                 }
                 texturePaths = {};
+                modTextures = new Set();
                 for (const [name, details] of Object.entries(result.details)) {
                     if (details.path) {
                         texturePaths[name] = details.path;
+                    }
+                    if (details.mod) {
+                        modTextures.add(name);
                     }
                 }
                 if (!disposed) {
@@ -212,11 +221,11 @@ export class ModelViewerProvider implements vscode.CustomReadonlyEditorProvider 
                 } else if (message.type === 'openTexture' && message.name) {
                     const file = texturePaths[message.name];
                     if (file) {
-                        // The romfs's copy, read-only, as the Game Dump view opens it; a BNTX at the texture inside it.
-                        const dumpUri = toDumpUri(vscode.Uri.file(file));
-                        await vscode.commands.executeCommand('totk-editor.openBntxTexture', isTxtgFile(file) ? dumpUri : vscode.Uri.joinPath(dumpUri, message.name));
+                        // The mod's copy as the project view opens it, or the dump's read-only; a BNTX at the texture inside it.
+                        const fileUri = modTextures.has(message.name) ? toSarcUri(vscode.Uri.file(file)) : toDumpUri(vscode.Uri.file(file));
+                        await vscode.commands.executeCommand('totk-editor.openBntxTexture', isTxtgFile(file) ? fileUri : vscode.Uri.joinPath(fileUri, message.name));
                     }
-                } else if (message.type === 'addTextureToActiveProject' && message.name) {
+                } else if (message.type === 'addTextureToActiveProject' && message.name && !modTextures.has(message.name)) {
                     const file = texturePaths[message.name];
                     if (file) {
                         // The Game Dump's own command, so it goes where that would put it (the active option included).
@@ -1129,11 +1138,11 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
         if (d.width) meta.push(d.width + '\\u00d7' + d.height + (d.layers > 1 ? ' \\u00d7 ' + d.layers + ' layers' : ''));
         if (d.format) meta.push(esc(d.format));
         if (d.mips) meta.push(d.mips + ' mip' + (d.mips === 1 ? '' : 's'));
-        const where = d.romfsPath ? esc(d.romfsPath) : d.source === 'bntx' ? 'embedded BNTX' : '';
+        const where = d.romfsPath ? (d.mod ? 'mod: ' : '') + esc(d.romfsPath) : d.source === 'bntx' ? 'embedded BNTX' : '';
         const uses = (d.uses || []).map(u => esc(u.material) + ' <span class="muted">' + esc(u.sampler || '?') + '</span>'
             + (u.animation ? ' <span class="muted" title="Switched in by this texture pattern animation">\\u00b7 ' + esc(u.animation) + '</span>' : ''));
         const title = name + (openable ? '\\nClick to open in the texture viewer' : d.source === 'bntx' && !d.path ? '\\nEmbedded in this BFRES' : '');
-        return '<div class="tile' + (openable ? ' openable' : '') + '" data-name="' + esc(name) + '" title="' + esc(title) + '">'
+        return '<div class="tile' + (openable ? ' openable' : '') + (d.mod ? ' mod' : '') + '" data-name="' + esc(name) + '" title="' + esc(title) + '">'
             + '<div class="thumb' + (small ? '' : ' big') + '">' + thumb + '</div>'
             + '<div class="tile-info">'
             + '<div class="tile-name">' + esc(name) + '</div>'
@@ -1202,7 +1211,8 @@ function buildHtml(fileName: string, readOnly: boolean, textEditable: boolean): 
         menu = document.createElement('div');
         menu.className = 'menu';
         menu.innerHTML = '<div class="menu-item' + (inRomfs ? '' : ' disabled') + '" data-action="openTexture"' + why + '>Open in Texture Viewer</div>'
-            + '<div class="menu-item' + (inRomfs ? '' : ' disabled') + '" data-action="addTextureToActiveProject"' + why + '>Add to Active Project</div>';
+            + '<div class="menu-item' + (inRomfs && !tile.classList.contains('mod') ? '' : ' disabled') + '" data-action="addTextureToActiveProject"'
+            + (tile.classList.contains('mod') ? ' title="Already in this mod"' : why) + '>Add to Active Project</div>';
         document.body.appendChild(menu);
         const box = menu.getBoundingClientRect();
         menu.style.left = Math.min(event.clientX, window.innerWidth - box.width - 4) + 'px';
