@@ -2,10 +2,10 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import { addDumpEntryToProject, pickProjectRoot } from './addToProject';
-import { isArchiveFile, isBntxTextureUri, isPathInsideArchive, isTxtgFile, isBwavAudioFile, isBarsAudioArchive, isBfresFile } from './archives';
+import { isArchiveFile, isArchiveFileName, isBntxTextureUri, isPathInsideArchive, isTxtgFile, isBwavAudioFile, isBarsAudioArchive, isBfresFile } from './archives';
 import type { ArchiveTreeProvider } from './archiveTree';
 import { resolveRomfsPath } from './romfs';
-import { invalidateRomfsIndex, queryRomfsIndex } from './romfsIndex';
+import { invalidateRomfsIndex, isRomfsIndexLoaded, queryRomfsIndex, warmRomfsIndex, type RomfsSearchResult } from './romfsIndex';
 import { getActiveProjectOption, askForProjectOption } from './projectAdapters/registry';
 import { registerSingleTextureAutoOpen } from './singleTextureAutoOpen';
 
@@ -75,13 +75,15 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
     private filterNeedle = '';
     // Top-level search leaves out the files inside archives; otherwise the search covers loose files and archive contents.
     private topLevelOnly = false;
-    private indexReady = false;
     private externalIndexBuildInProgress = false;
     private externalIndexPath: string | undefined;
-    private lastComputedNeedle = '';
-    private lastComputedTopLevelOnly = false;
-    private visibleFileMatches = new Set<string>();
-    private visibleDirectoryMatches = new Set<string>();
+    private indexLoading = false;
+    private searchResult: RomfsSearchResult | undefined;
+    // The search last finished, whether or not the index could answer it.
+    private searchedNeedle = '';
+    private searchedTopLevelOnly = false;
+    // Only the latest search may set the results, even if an earlier one finishes after it.
+    private searchSequence = 0;
 
     refresh(): void {
         this.onDidChangeTreeDataEmitter.fire(undefined);
@@ -92,26 +94,46 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
         if (query === this.filterQuery && nextNeedle === this.filterNeedle && topLevelOnly === this.topLevelOnly) {
             return;
         }
+        const searchChanged = nextNeedle !== this.filterNeedle || topLevelOnly !== this.topLevelOnly;
         this.filterQuery = query;
         this.filterNeedle = nextNeedle;
         this.topLevelOnly = topLevelOnly;
-        this.lastComputedNeedle = '';
-        this.applyFilters();
+        if (searchChanged) {
+            this.applyFilters();
+        }
     }
 
     private applyFilters(): void {
+        this.onDidChangeSearchStateEmitter.fire();
         if (!this.filterNeedle) {
-            this.visibleFileMatches.clear();
-            this.visibleDirectoryMatches.clear();
-            this.onDidChangeSearchStateEmitter.fire();
+            this.clearSearchResult();
             this.refresh();
             return;
         }
-        this.visibleFileMatches.clear();
-        this.visibleDirectoryMatches.clear();
-        this.onDidChangeSearchStateEmitter.fire();
+        // The tree keeps showing the last results until these are ready, rather than flashing an unfiltered tree.
         void this.recomputeFilterMatches();
-        this.refresh();
+    }
+
+    private clearSearchResult(): void {
+        this.searchSequence++;
+        this.searchResult = undefined;
+        this.searchedNeedle = '';
+        this.searchedTopLevelOnly = false;
+    }
+
+    private currentSearchResult(): RomfsSearchResult | undefined {
+        return this.searchedNeedle === this.filterNeedle && this.searchedTopLevelOnly === this.topLevelOnly
+            ? this.searchResult
+            : undefined;
+    }
+
+    /** Reads the search index ahead of the first search, so typing doesn't wait on it. */
+    warmIndex(): void {
+        const indexPath = this.externalIndexPath;
+        if (!indexPath || this.externalIndexBuildInProgress || isRomfsIndexLoaded(indexPath) || !fs.existsSync(indexPath)) {
+            return;
+        }
+        void warmRomfsIndex(indexPath).catch(() => undefined);
     }
 
     clearFilterQuery(): void {
@@ -126,12 +148,6 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
         return this.topLevelOnly;
     }
 
-    private isIndexCurrent(): boolean {
-        return this.indexReady
-            && this.lastComputedNeedle === this.filterNeedle
-            && this.lastComputedTopLevelOnly === this.topLevelOnly;
-    }
-
     getSearchStatus(): string {
         if (!this.filterNeedle) {
             return '';
@@ -139,18 +155,18 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
         if (this.externalIndexBuildInProgress) {
             return 'Building search index...';
         }
-        if (!this.isIndexCurrent()) {
+        if (this.indexLoading) {
+            return 'Loading search index...';
+        }
+        if (this.searchedNeedle !== this.filterNeedle || this.searchedTopLevelOnly !== this.topLevelOnly) {
             return 'Searching...';
         }
-        return `${this.visibleFileMatches.size.toLocaleString()} match(es)`;
+        return this.searchResult ? `${this.searchResult.count.toLocaleString()} match(es)` : '';
     }
 
     onRomfsPathChanged(): void {
-        this.indexReady = false;
         this.externalIndexBuildInProgress = false;
-        this.lastComputedNeedle = '';
-        this.visibleFileMatches.clear();
-        this.visibleDirectoryMatches.clear();
+        this.clearSearchResult();
         invalidateRomfsIndex();
         if (this.filterNeedle) {
             void this.recomputeFilterMatches();
@@ -169,8 +185,7 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
     }
 
     onExternalIndexUpdated(): void {
-        this.indexReady = false;
-        this.lastComputedNeedle = '';
+        this.clearSearchResult();
         invalidateRomfsIndex();
         if (this.filterNeedle) {
             void this.recomputeFilterMatches();
@@ -193,7 +208,7 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
 
         try {
             const entries = await vscode.workspace.fs.readDirectory(parentUri);
-            const visibleEntries = await this.filterVisibleEntries(entries, parentUri);
+            const visibleEntries = this.filterVisibleEntries(entries, parentUri);
             return visibleEntries
                 .sort(compareEntriesFoldersFirstKeepingArchivesMixed)
                 .map(([name, fileType]) => {
@@ -221,52 +236,39 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
         }
     }
 
-    private async filterVisibleEntries(
+    private filterVisibleEntries(
         entries: [string, vscode.FileType][],
         parentUri: vscode.Uri,
-    ): Promise<[string, vscode.FileType][]> {
-        if (!this.filterNeedle) {
+    ): [string, vscode.FileType][] {
+        const needle = this.filterNeedle;
+        if (!needle) {
             return entries;
         }
 
         const romfsPath = resolveRomfsPath();
-        const indexed = this.isIndexCurrent();
+        // Everything listed by an archive, or by a folder inside one, is inside an archive.
+        const parentInsideArchive = isPathInsideArchive(parentUri.fsPath) || isArchiveFileName(parentUri.fsPath);
+        const result = this.currentSearchResult();
 
-        return entries.filter(([name, fileType]) => {
-            const childUri = vscode.Uri.joinPath(parentUri, name);
-            const insideArchive = isPathInsideArchive(childUri.fsPath);
-
+        if (result && romfsPath) {
+            const parentKey = toRelativeSearchKey(parentUri.fsPath, romfsPath);
             // The index lists nested archives too, so it decides inside archives; a matched archive shows everything in it.
-            if (insideArchive && indexed && romfsPath) {
-                const relativeKey = toRelativeSearchKey(childUri.fsPath, romfsPath);
-                if (this.visibleFileMatches.has(relativeKey) || this.visibleDirectoryMatches.has(relativeKey)) {
-                    return true;
-                }
-                for (let cursor = relativeKey.lastIndexOf('/'); cursor > 0; cursor = relativeKey.lastIndexOf('/', cursor - 1)) {
-                    if (this.visibleFileMatches.has(relativeKey.slice(0, cursor))) {
-                        return true;
-                    }
-                }
-                return false;
+            if (parentInsideArchive && (result.hasFile(parentKey) || result.hasMatchedAncestor(parentKey))) {
+                return entries;
             }
+            const prefix = parentKey ? `${parentKey}/` : '';
+            return entries.filter(([name]) => {
+                const key = prefix + name.toLowerCase();
+                return result.hasFile(key) || result.hasMatchUnder(key);
+            });
+        }
 
-            const needle = this.filterNeedle;
-            if (insideArchive) {
+        // Without the index, names are matched as they're listed.
+        return entries.filter(([name, fileType]) => {
+            if (parentInsideArchive) {
                 // A top-level search only shows an archive whose own name matched, so everything in it is shown.
                 return this.topLevelOnly || fileType === vscode.FileType.Directory || name.toLowerCase().includes(needle);
             }
-
-            if (indexed && romfsPath) {
-                const relativeKey = toRelativeSearchKey(childUri.fsPath, romfsPath);
-                if (fileType === vscode.FileType.Directory) {
-                    if (isArchiveFile(name)) {
-                        return this.visibleFileMatches.has(relativeKey) || this.visibleDirectoryMatches.has(relativeKey);
-                    }
-                    return this.visibleDirectoryMatches.has(relativeKey);
-                }
-                return this.visibleFileMatches.has(relativeKey);
-            }
-
             if (fileType === vscode.FileType.Directory) {
                 // Without the index a top-level search can't see inside archives, so an archive shows only on its own name.
                 if (this.topLevelOnly && isArchiveFile(name)) {
@@ -280,28 +282,38 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
 
     private async recomputeFilterMatches(): Promise<void> {
         const romfsPath = resolveRomfsPath();
-        if (!romfsPath || !this.filterNeedle) {
-            return;
-        }
-
-        const indexPath = this.externalIndexPath;
-        if (!indexPath || !fs.existsSync(indexPath)) {
-            return;
-        }
-
         const needle = this.filterNeedle;
         const topLevelOnly = this.topLevelOnly;
-        const result = await queryRomfsIndex(indexPath, romfsPath, needle, topLevelOnly);
-
-        if (!result || this.filterNeedle !== needle || this.topLevelOnly !== topLevelOnly) {
+        if (!romfsPath || !needle) {
             return;
         }
 
-        this.visibleFileMatches = result.matchedFiles;
-        this.visibleDirectoryMatches = result.matchedDirs;
-        this.lastComputedNeedle = needle;
-        this.lastComputedTopLevelOnly = topLevelOnly;
-        this.indexReady = true;
+        const sequence = ++this.searchSequence;
+        const indexPath = this.externalIndexPath;
+        let result: RomfsSearchResult | undefined;
+        if (indexPath && fs.existsSync(indexPath)) {
+            if (!isRomfsIndexLoaded(indexPath)) {
+                this.indexLoading = true;
+                this.onDidChangeSearchStateEmitter.fire();
+            }
+            try {
+                result = await queryRomfsIndex(indexPath, romfsPath, needle, topLevelOnly);
+            } catch {
+                // An index that can't be read leaves the tree matching names as it lists them.
+                result = undefined;
+            } finally {
+                this.indexLoading = false;
+            }
+        }
+
+        // A newer search is on its way, or the index changed while this one ran.
+        if (sequence !== this.searchSequence || this.filterNeedle !== needle || this.topLevelOnly !== topLevelOnly) {
+            return;
+        }
+
+        this.searchResult = result;
+        this.searchedNeedle = needle;
+        this.searchedTopLevelOnly = topLevelOnly;
         this.onDidChangeSearchStateEmitter.fire();
         this.refresh();
     }
@@ -328,7 +340,10 @@ class GameDumpSearchViewProvider implements vscode.WebviewViewProvider {
                 }
                 this.debounceHandle = setTimeout(() => {
                     this.treeProvider.setFilterQuery(message.query ?? '', message.topLevelOnly ?? false);
-                }, 120);
+                }, 60);
+            }
+            if (message.type === 'warm') {
+                this.treeProvider.warmIndex();
             }
             if (message.type === 'clear') {
                 if (this.debounceHandle) {
@@ -478,6 +493,8 @@ class GameDumpSearchViewProvider implements vscode.WebviewViewProvider {
         };
         input.addEventListener('input', postQuery);
         topLevelOnlyCb.addEventListener('change', postQuery);
+        // Reading the search index takes a moment the first time, so it starts as soon as the box is clicked.
+        input.addEventListener('focus', () => vscode.postMessage({ type: 'warm' }));
 
         clear.addEventListener('click', () => {
             input.value = '';
