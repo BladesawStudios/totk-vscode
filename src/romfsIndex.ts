@@ -76,9 +76,9 @@ export async function queryRomfsIndex(
     dbPath: string,
     romfsPath: string,
     needle: string,
-    archiveNeedle: string = '',
+    topLevelOnly: boolean = false,
 ): Promise<RomfsIndexResult | undefined> {
-    if (!needle && !archiveNeedle) {
+    if (!needle) {
         return undefined;
     }
 
@@ -95,9 +95,8 @@ export async function queryRomfsIndex(
 
     const files = new Set<string>();
     const dirs = new Set<string>();
-    const sqlPattern = needle ? `%${needle}%` : `%${archiveNeedle}%`;
     const stmt = database.prepare('SELECT path FROM files WHERE lower(path) LIKE :pattern');
-    stmt.bind({ ':pattern': sqlPattern });
+    stmt.bind({ ':pattern': `%${needle}%` });
 
     while (stmt.step()) {
         const row = stmt.get();
@@ -105,14 +104,12 @@ export async function queryRomfsIndex(
         const lowerPath = filePath.toLowerCase();
 
         const fileName = (filePath.split('/').pop() ?? '').toLowerCase();
-        if (needle && !fileName.includes(needle)) {
+        if (!fileName.includes(needle)) {
             continue;
         }
-        // Searching within archives matches the files inside them, at any depth, and leaves loose files out.
-        if (archiveNeedle) {
-            if (!isPathInsideArchive(filePath) || !fileName.includes(archiveNeedle)) {
-                continue;
-            }
+        // A top-level search matches loose files and archives by name, but not the files inside archives.
+        if (topLevelOnly && isPathInsideArchive(filePath)) {
+            continue;
         }
 
         files.add(lowerPath);

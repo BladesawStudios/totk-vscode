@@ -73,13 +73,13 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
     readonly onDidChangeSearchState = this.onDidChangeSearchStateEmitter.event;
     private filterQuery = '';
     private filterNeedle = '';
-    private archiveFilterQuery = '';
-    private archiveFilterNeedle = '';
+    // Top-level search leaves out the files inside archives; otherwise the search covers loose files and archive contents.
+    private topLevelOnly = false;
     private indexReady = false;
     private externalIndexBuildInProgress = false;
     private externalIndexPath: string | undefined;
     private lastComputedNeedle = '';
-    private lastComputedArchiveNeedle = '';
+    private lastComputedTopLevelOnly = false;
     private visibleFileMatches = new Set<string>();
     private visibleDirectoryMatches = new Set<string>();
 
@@ -87,32 +87,20 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
         this.onDidChangeTreeDataEmitter.fire(undefined);
     }
 
-    setFilterQuery(query: string): void {
-        const nextQuery = query;
+    setFilterQuery(query: string, topLevelOnly: boolean = this.topLevelOnly): void {
         const nextNeedle = query.trim().toLowerCase();
-        if (nextQuery === this.filterQuery && nextNeedle === this.filterNeedle) {
+        if (query === this.filterQuery && nextNeedle === this.filterNeedle && topLevelOnly === this.topLevelOnly) {
             return;
         }
-        this.filterQuery = nextQuery;
+        this.filterQuery = query;
         this.filterNeedle = nextNeedle;
+        this.topLevelOnly = topLevelOnly;
         this.lastComputedNeedle = '';
         this.applyFilters();
     }
 
-    setArchiveFilterQuery(query: string): void {
-        const nextQuery = query;
-        const nextNeedle = query.trim().toLowerCase();
-        if (nextQuery === this.archiveFilterQuery && nextNeedle === this.archiveFilterNeedle) {
-            return;
-        }
-        this.archiveFilterQuery = nextQuery;
-        this.archiveFilterNeedle = nextNeedle;
-        this.lastComputedArchiveNeedle = '';
-        this.applyFilters();
-    }
-
     private applyFilters(): void {
-        if (!this.filterNeedle && !this.archiveFilterNeedle) {
+        if (!this.filterNeedle) {
             this.visibleFileMatches.clear();
             this.visibleDirectoryMatches.clear();
             this.onDidChangeSearchStateEmitter.fire();
@@ -134,22 +122,24 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
         return this.filterQuery;
     }
 
-    clearArchiveFilterQuery(): void {
-        this.setArchiveFilterQuery('');
+    isTopLevelOnly(): boolean {
+        return this.topLevelOnly;
     }
 
-    getArchiveFilterQuery(): string {
-        return this.archiveFilterQuery;
+    private isIndexCurrent(): boolean {
+        return this.indexReady
+            && this.lastComputedNeedle === this.filterNeedle
+            && this.lastComputedTopLevelOnly === this.topLevelOnly;
     }
 
     getSearchStatus(): string {
-        if (!this.filterNeedle && !this.archiveFilterNeedle) {
+        if (!this.filterNeedle) {
             return '';
         }
         if (this.externalIndexBuildInProgress) {
             return 'Building search index...';
         }
-        if (!this.indexReady || this.lastComputedNeedle !== this.filterNeedle || this.lastComputedArchiveNeedle !== this.archiveFilterNeedle) {
+        if (!this.isIndexCurrent()) {
             return 'Searching...';
         }
         return `${this.visibleFileMatches.size.toLocaleString()} match(es)`;
@@ -159,11 +149,10 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
         this.indexReady = false;
         this.externalIndexBuildInProgress = false;
         this.lastComputedNeedle = '';
-        this.lastComputedArchiveNeedle = '';
         this.visibleFileMatches.clear();
         this.visibleDirectoryMatches.clear();
         invalidateRomfsIndex();
-        if (this.filterNeedle || this.archiveFilterNeedle) {
+        if (this.filterNeedle) {
             void this.recomputeFilterMatches();
         }
         this.onDidChangeSearchStateEmitter.fire();
@@ -182,9 +171,8 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
     onExternalIndexUpdated(): void {
         this.indexReady = false;
         this.lastComputedNeedle = '';
-        this.lastComputedArchiveNeedle = '';
         invalidateRomfsIndex();
-        if (this.filterNeedle || this.archiveFilterNeedle) {
+        if (this.filterNeedle) {
             void this.recomputeFilterMatches();
         }
         this.onDidChangeSearchStateEmitter.fire();
@@ -237,12 +225,12 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
         entries: [string, vscode.FileType][],
         parentUri: vscode.Uri,
     ): Promise<[string, vscode.FileType][]> {
-        if (!this.filterNeedle && !this.archiveFilterNeedle) {
+        if (!this.filterNeedle) {
             return entries;
         }
 
         const romfsPath = resolveRomfsPath();
-        const indexed = this.indexReady && this.lastComputedNeedle === this.filterNeedle && this.lastComputedArchiveNeedle === this.archiveFilterNeedle;
+        const indexed = this.isIndexCurrent();
 
         return entries.filter(([name, fileType]) => {
             const childUri = vscode.Uri.joinPath(parentUri, name);
@@ -262,9 +250,10 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
                 return false;
             }
 
-            const needle = this.filterNeedle || this.archiveFilterNeedle;
+            const needle = this.filterNeedle;
             if (insideArchive) {
-                return fileType === vscode.FileType.Directory || name.toLowerCase().includes(needle);
+                // A top-level search only shows an archive whose own name matched, so everything in it is shown.
+                return this.topLevelOnly || fileType === vscode.FileType.Directory || name.toLowerCase().includes(needle);
             }
 
             if (indexed && romfsPath) {
@@ -279,16 +268,19 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
             }
 
             if (fileType === vscode.FileType.Directory) {
+                // Without the index a top-level search can't see inside archives, so an archive shows only on its own name.
+                if (this.topLevelOnly && isArchiveFile(name)) {
+                    return name.toLowerCase().includes(needle);
+                }
                 return true;
             }
-            // Loose files are left out when searching within archives.
-            return !this.archiveFilterNeedle && name.toLowerCase().includes(needle);
+            return name.toLowerCase().includes(needle);
         });
     }
 
     private async recomputeFilterMatches(): Promise<void> {
         const romfsPath = resolveRomfsPath();
-        if (!romfsPath || (!this.filterNeedle && !this.archiveFilterNeedle)) {
+        if (!romfsPath || !this.filterNeedle) {
             return;
         }
 
@@ -298,17 +290,17 @@ export class GameDumpTreeProvider implements vscode.TreeDataProvider<DumpTreeIte
         }
 
         const needle = this.filterNeedle;
-        const archiveNeedle = this.archiveFilterNeedle;
-        const result = await queryRomfsIndex(indexPath, romfsPath, needle, archiveNeedle);
+        const topLevelOnly = this.topLevelOnly;
+        const result = await queryRomfsIndex(indexPath, romfsPath, needle, topLevelOnly);
 
-        if (!result || this.filterNeedle !== needle || this.archiveFilterNeedle !== archiveNeedle) {
+        if (!result || this.filterNeedle !== needle || this.topLevelOnly !== topLevelOnly) {
             return;
         }
 
         this.visibleFileMatches = result.matchedFiles;
         this.visibleDirectoryMatches = result.matchedDirs;
         this.lastComputedNeedle = needle;
-        this.lastComputedArchiveNeedle = archiveNeedle;
+        this.lastComputedTopLevelOnly = topLevelOnly;
         this.indexReady = true;
         this.onDidChangeSearchStateEmitter.fire();
         this.refresh();
@@ -326,40 +318,25 @@ class GameDumpSearchViewProvider implements vscode.WebviewViewProvider {
         webviewView.webview.options = { enableScripts: true };
         webviewView.webview.html = this.buildHtml(
             this.treeProvider.getFilterQuery(),
-            this.treeProvider.getArchiveFilterQuery()
+            this.treeProvider.isTopLevelOnly(),
         );
 
-        webviewView.webview.onDidReceiveMessage((message: { type: string; query?: string; archivesOnly?: boolean }) => {
-            if (message.type === 'setQuery' || message.type === 'setArchivesOnly') {
+        webviewView.webview.onDidReceiveMessage((message: { type: string; query?: string; topLevelOnly?: boolean }) => {
+            if (message.type === 'setQuery') {
                 if (this.debounceHandle) {
                     clearTimeout(this.debounceHandle);
                 }
                 this.debounceHandle = setTimeout(() => {
-                    const q = message.query ?? '';
-                    const archivesOnly = message.archivesOnly ?? true;
-
-                    if (archivesOnly) {
-                        this.treeProvider.setFilterQuery('');
-                        this.treeProvider.setArchiveFilterQuery(q);
-                    } else {
-                        this.treeProvider.setFilterQuery(q);
-                        this.treeProvider.setArchiveFilterQuery('');
-                    }
+                    this.treeProvider.setFilterQuery(message.query ?? '', message.topLevelOnly ?? false);
                 }, 120);
             }
             if (message.type === 'clear') {
+                if (this.debounceHandle) {
+                    clearTimeout(this.debounceHandle);
+                }
                 this.treeProvider.clearFilterQuery();
-                this.treeProvider.clearArchiveFilterQuery();
-                this.postQuery('', true);
             }
         });
-    }
-
-    postQuery(query: string, archivesOnly: boolean): void {
-        if (!this.view) {
-            return;
-        }
-        void this.view.webview.postMessage({ type: 'setQuery', query, archivesOnly });
     }
 
     postStatus(status: string): void {
@@ -369,11 +346,8 @@ class GameDumpSearchViewProvider implements vscode.WebviewViewProvider {
         void this.view.webview.postMessage({ type: 'setStatus', status });
     }
 
-    private buildHtml(initialQuery: string, initialArchiveQuery: string): string {
-        const queryVal = initialQuery || initialArchiveQuery;
-        const escaped = escapeHtml(queryVal);
-        const isInitial = !initialQuery && !initialArchiveQuery;
-        const archivesOnly = isInitial ? true : !!initialArchiveQuery;
+    private buildHtml(initialQuery: string, topLevelOnly: boolean): string {
+        const escaped = escapeHtml(initialQuery);
         return /* html */ `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -485,27 +459,25 @@ class GameDumpSearchViewProvider implements vscode.WebviewViewProvider {
         <button id="clear" title="Clear">✕</button>
     </div>
     <div class="row" style="margin-top: 6px; padding: 0 2px;">
-        <label class="switch" title="Search only within archives">
-            <input type="checkbox" id="archivesOnly" ${archivesOnly ? 'checked' : ''} />
+        <label class="switch" title="Match loose files and archives by name, without looking inside archives">
+            <input type="checkbox" id="topLevelOnly" ${topLevelOnly ? 'checked' : ''} />
             <span class="slider"></span>
         </label>
-        <label for="archivesOnly" class="switch-label">Search within archives</label>
+        <label for="topLevelOnly" class="switch-label" title="Match loose files and archives by name, without looking inside archives">Top-level search</label>
     </div>
     <div id="status" class="status"></div>
     <script>
         const vscode = acquireVsCodeApi();
         const input = document.getElementById('q');
         const clear = document.getElementById('clear');
-        const archivesOnlyCb = document.getElementById('archivesOnly');
+        const topLevelOnlyCb = document.getElementById('topLevelOnly');
         const status = document.getElementById('status');
 
-        input.addEventListener('input', () => {
-            vscode.postMessage({ type: 'setQuery', query: input.value, archivesOnly: archivesOnlyCb.checked });
-        });
-        
-        archivesOnlyCb.addEventListener('change', () => {
-            vscode.postMessage({ type: 'setArchivesOnly', query: input.value, archivesOnly: archivesOnlyCb.checked });
-        });
+        const postQuery = () => {
+            vscode.postMessage({ type: 'setQuery', query: input.value, topLevelOnly: topLevelOnlyCb.checked });
+        };
+        input.addEventListener('input', postQuery);
+        topLevelOnlyCb.addEventListener('change', postQuery);
 
         clear.addEventListener('click', () => {
             input.value = '';
@@ -515,10 +487,6 @@ class GameDumpSearchViewProvider implements vscode.WebviewViewProvider {
 
         window.addEventListener('message', (event) => {
             const msg = event.data;
-            if (msg?.type === 'setQuery') {
-                if (msg.query !== undefined) input.value = msg.query;
-                if (msg.archivesOnly !== undefined) archivesOnlyCb.checked = msg.archivesOnly;
-            }
             if (msg?.type === 'setStatus') {
                 status.textContent = msg.status ?? '';
             }
@@ -601,15 +569,11 @@ export function registerGameDumpTree(
     );
     const updateFilterUi = (): void => {
         const query = provider.getFilterQuery().trim();
-        const archiveQuery = provider.getArchiveFilterQuery().trim();
         const status = provider.getSearchStatus();
-        
-        let msgParts = [];
-        if (query) {msgParts.push(query);}
-        if (archiveQuery) {msgParts.push(`Archives: ${archiveQuery}`);}
-        
-        if (msgParts.length > 0) {
-            treeView.message = status ? `Search: ${msgParts.join(', ')} - ${status}` : `Search: ${msgParts.join(', ')}`;
+
+        if (query) {
+            const label = provider.isTopLevelOnly() ? 'Top-level search' : 'Search';
+            treeView.message = status ? `${label}: ${query} - ${status}` : `${label}: ${query}`;
         } else {
             treeView.message = undefined;
         }
