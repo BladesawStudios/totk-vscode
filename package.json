@@ -1340,7 +1340,7 @@
     "typescript-eslint": "^8.75.0"
   },
   "dependencies": {
-    "opentype.js": "^2.0.0",
+    "opentype.js": "^2.0.2",
     "sql.js": "^1.17.0"
   }
 }
